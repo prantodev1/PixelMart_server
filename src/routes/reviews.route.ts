@@ -25,6 +25,7 @@ const updateReviewSchema = z.object({
 reviewsRouter.get("/public", async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const reviews = await ReviewModel.find({ isRemoved: false })
+      .select("_id productId productTitle sellerId buyerName buyerImage rating comment isRemoved createdAt updatedAt")
       .sort({ createdAt: -1 })
       .limit(6)
       .lean();
