@@ -181,75 +181,97 @@ ordersRouter.post(
         .slice(0, 4)
         .toUpperCase()}`;
 
-      const order = await OrderModel.create({
-        orderNumber,
-        buyerId: req.user!.id,
-        buyerName: req.user!.name,
-        buyerEmail: req.user!.email,
-        items: orderItems,
-        subtotal,
-        discountAmount,
-        totalAmount,
-        paymentStatus: "pending",
-        orderStatus: "pending",
-      });
+      let createdOrderId: unknown = null;
+      let createdPaymentId: unknown = null;
+      let createdStripeSessionId: string | null = null;
 
-      const transactionId = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto
-        .randomUUID()
-        .slice(0, 6)
-        .toUpperCase()}`;
-
-      const payment = await PaymentModel.create({
-        transactionId,
-        orderId: order._id,
-        orderNumber,
-        buyerId: req.user!.id,
-        buyerEmail: req.user!.email,
-        gateway: "stripe",
-        amount: totalAmount,
-        currency: "usd",
-        status: "pending",
-      });
-
-      order.paymentId = payment._id;
-      await order.save();
-
-      const session = await stripe.checkout.sessions.create({
-        mode: "payment",
-        customer_email: req.user!.email,
-        line_items: orderItems.map((item) => ({
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: item.title,
-              description: `${item.fileType} digital asset by ${item.sellerName}`,
-            },
-            unit_amount: Math.round(item.unitPrice * 100),
-          },
-          quantity: 1,
-        })),
-        metadata: {
-          orderId: String(order._id),
+      try {
+        const order = await OrderModel.create({
           orderNumber,
           buyerId: req.user!.id,
-        },
-        success_url: `${env.clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}&order_id=${order._id}`,
-        cancel_url: `${env.clientUrl}/payment/cancelled?order_id=${order._id}`,
-      });
+          buyerName: req.user!.name,
+          buyerEmail: req.user!.email,
+          items: orderItems,
+          subtotal,
+          discountAmount,
+          totalAmount,
+          paymentStatus: "pending",
+          orderStatus: "pending",
+        });
+        createdOrderId = order._id;
 
-      order.stripeSessionId = session.id;
-      payment.stripeSessionId = session.id;
-      await Promise.all([order.save(), payment.save()]);
+        const transactionId = `TXN-${Date.now().toString(36).toUpperCase()}-${crypto
+          .randomUUID()
+          .slice(0, 6)
+          .toUpperCase()}`;
 
-      res.status(201).json({
-        success: true,
-        data: {
+        const payment = await PaymentModel.create({
+          transactionId,
           orderId: order._id,
           orderNumber,
-          sessionId: session.id,
-          checkoutUrl: session.url,
-        },
-      });
+          buyerId: req.user!.id,
+          buyerEmail: req.user!.email,
+          gateway: "stripe",
+          amount: totalAmount,
+          currency: "usd",
+          status: "pending",
+        });
+        createdPaymentId = payment._id;
+
+        order.paymentId = payment._id;
+        await order.save();
+
+        const session = await stripe.checkout.sessions.create({
+          mode: "payment",
+          customer_email: req.user!.email,
+          line_items: orderItems.map((item) => ({
+            price_data: {
+              currency: "usd",
+              product_data: {
+                name: item.title,
+                description: `${item.fileType} digital asset by ${item.sellerName}`,
+              },
+              unit_amount: Math.round(item.unitPrice * 100),
+            },
+            quantity: 1,
+          })),
+          metadata: {
+            orderId: String(order._id),
+            orderNumber,
+            buyerId: req.user!.id,
+          },
+          success_url: `${env.clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}&order_id=${order._id}`,
+          cancel_url: `${env.clientUrl}/payment/cancelled?order_id=${order._id}`,
+        });
+        createdStripeSessionId = session.id;
+
+        order.stripeSessionId = session.id;
+        payment.stripeSessionId = session.id;
+        await Promise.all([order.save(), payment.save()]);
+
+        res.status(201).json({
+          success: true,
+          data: {
+            orderId: order._id,
+            orderNumber,
+            sessionId: session.id,
+            checkoutUrl: session.url,
+          },
+        });
+      } catch (error) {
+        if (createdStripeSessionId) {
+          await stripe.checkout.sessions
+            .expire(createdStripeSessionId)
+            .catch(() => undefined);
+        }
+        if (createdOrderId) {
+          await PaymentModel.deleteMany({ orderId: createdOrderId }).catch(() => undefined);
+          await OrderModel.deleteOne({ _id: createdOrderId }).catch(() => undefined);
+        } else if (createdPaymentId) {
+          await PaymentModel.deleteOne({ _id: createdPaymentId }).catch(() => undefined);
+        }
+        throw error;
+      }
     } catch (error) {
       next(error);
     }
@@ -363,16 +385,38 @@ ordersRouter.post(
         res.status(200).json({ success: true, data: order });
         return;
       }
+      if (order.paymentStatus === "cancelled") {
+        res.status(200).json({ success: true, data: order });
+        return;
+      }
 
-      order.paymentStatus = "cancelled";
-      order.orderStatus = "cancelled";
-      await order.save();
+      if (order.stripeSessionId) {
+        const stripe = getStripeClient();
+        if (stripe) {
+          await stripe.checkout.sessions
+            .expire(order.stripeSessionId)
+            .catch(() => undefined);
+        }
+      }
+
+      const updated = await OrderModel.findOneAndUpdate(
+        { _id: order._id, paymentStatus: { $nin: ["paid", "cancelled"] } },
+        { $set: { paymentStatus: "cancelled", orderStatus: "cancelled" } },
+        { new: true }
+      );
+
+      if (!updated) {
+        const latest = await OrderModel.findById(order._id).lean();
+        res.status(200).json({ success: true, data: latest ?? order });
+        return;
+      }
+
       await PaymentModel.updateOne(
-        { orderId: order._id },
+        { orderId: order._id, status: { $ne: "paid" } },
         { $set: { status: "cancelled" } }
       );
 
-      res.status(200).json({ success: true, data: order });
+      res.status(200).json({ success: true, data: updated });
     } catch (error) {
       next(error);
     }
