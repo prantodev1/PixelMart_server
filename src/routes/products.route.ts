@@ -294,6 +294,7 @@ productsRouter.get("/:id", optionalAuth, async (req: Request, res: Response, nex
 
     const [reviews, seller] = await Promise.all([
       ReviewModel.find({ productId: product._id, isRemoved: false })
+        .select("_id productId productTitle sellerId buyerName buyerImage rating comment isRemoved createdAt updatedAt")
         .sort({ createdAt: -1 })
         .lean(),
       UserModel.findById(product.sellerId)
@@ -521,18 +522,29 @@ sellerProductsRouter.patch(
       }
 
       const data = parsed.data;
+      const previousThumbnail = product.thumbnailUrl;
       if (data.title) product.title = data.title;
       if (data.shortDescription) product.shortDescription = data.shortDescription;
       if (data.fullDescription) product.fullDescription = data.fullDescription;
       if (data.thumbnailUrl) product.thumbnailUrl = data.thumbnailUrl;
       if (data.previewImages !== undefined) {
         product.previewImages = normalizeArrayInput(data.previewImages);
+      } else if (
+        data.thumbnailUrl &&
+        (product.previewImages.length === 0 ||
+          (product.previewImages.length === 1 &&
+            product.previewImages[0] === previousThumbnail))
+      ) {
+        product.previewImages = [data.thumbnailUrl];
       }
       if (data.tags !== undefined) {
         product.tags = normalizeArrayInput(data.tags).slice(0, 12);
       }
 
       if (data.categoryId) {
+        if (!Types.ObjectId.isValid(data.categoryId)) {
+          throw new AppError("Invalid category selected.", 400);
+        }
         const cat = await CategoryModel.findOne({ _id: data.categoryId, isActive: true }).lean();
         if (!cat) {
           throw new AppError("Selected category is invalid.", 400);
