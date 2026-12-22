@@ -1,0 +1,48 @@
+{
+  "name": "pixelmart-server",
+  "version": "1.0.0",
+  "description": "PixelMart Express.js backend API",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "lint": "eslint src",
+    "test": "tsx --test tests/*.test.ts",
+    "migrate:gridfs": "tsx scripts/migrate-local-to-gridfs.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-auth": "^1.7.30",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.10.1",
+    "mongoose": "^9.13.6",
+    "multer": "^2.5.0",
+    "stripe": "^23.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.3",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.39.3",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.31.1"
+  }
+}

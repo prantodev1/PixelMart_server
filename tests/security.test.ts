@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import app from "../src/app.js";
+import {
+  normalizeUrl,
+  resolveBetterAuthSecret,
+  resolveMongoDbName,
+} from "../src/config/env.js";
+import { isValidAdminPassword } from "../src/config/seed.js";
+import { cleanupUploadedTempFile, getPrivateStorage } from "../src/lib/storage.js";
+import { parseProductFilterParams } from "../src/routes/products.route.js";
+
+test("production BETTER_AUTH_SECRET validation fails fast when missing or weak", () => {
+  assert.throws(
+    () => resolveBetterAuthSecret({ nodeEnv: "production", rawSecret: "" }),
+    /FATAL: BETTER_AUTH_SECRET/
+  );
+  assert.throws(
+    () => resolveBetterAuthSecret({ nodeEnv: "production", rawSecret: "short-secret" }),
+    /FATAL: BETTER_AUTH_SECRET/
+  );
+  assert.throws(
+    () =>
+      resolveBetterAuthSecret({
+        nodeEnv: "production",
+        rawSecret: "replace-with-a-long-random-secret-value",
+      }),
+    /FATAL: BETTER_AUTH_SECRET/
+  );
+
+  const prodSecret = "a".repeat(32);
+  assert.equal(
+    resolveBetterAuthSecret({ nodeEnv: "production", rawSecret: prodSecret }),
+    prodSecret
+  );
+
+  const devFallback = resolveBetterAuthSecret({
+    nodeEnv: "development",
+    rawSecret: "",
+  });
+  assert.ok(devFallback.length >= 32);
+});
+
+test("normalizeUrl strips trailing slashes consistently", () => {
+  assert.equal(normalizeUrl("http://localhost:5000///", "http://fallback"), "http://localhost:5000");
+  assert.equal(normalizeUrl(undefined, "http://localhost:3000/"), "http://localhost:3000");
+});
+
+test("parseProductFilterParams handles empty strings safely and rejects invalid ranges", () => {
+  const emptyParams = parseProductFilterParams({
+    minPrice: "",
+    maxPrice: "",
+    rating: "",
+  });
+  assert.equal(emptyParams.minPrice, null);
+  assert.equal(emptyParams.maxPrice, null);
+  assert.equal(emptyParams.minRating, null);
+
+  assert.throws(
+    () => parseProductFilterParams({ minPrice: "-5" }),
+    /non-negative number/
+  );
+  assert.throws(
+    () => parseProductFilterParams({ maxPrice: "abc" }),
+    /non-negative number/
+  );
+  assert.throws(
+    () => parseProductFilterParams({ minPrice: "50", maxPrice: "20" }),
+    /minPrice cannot be greater than maxPrice/
+  );
+  assert.throws(
+    () => parseProductFilterParams({ rating: "9" }),
+    /between 0 and 5/
+  );
+});
+
+test("cleanupUploadedTempFile deletes orphaned files on failure and preserves persisted files", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelmart-test-"));
+  const orphanPath = path.join(tempDir, "orphan.zip");
+  const persistedPath = path.join(tempDir, "persisted.zip");
+
+  fs.writeFileSync(orphanPath, "temp");
+  fs.writeFileSync(persistedPath, "keep");
+
+  await cleanupUploadedTempFile(orphanPath, false);
+  await cleanupUploadedTempFile(persistedPath, true);
+
+  assert.equal(fs.existsSync(orphanPath), false);
+  assert.equal(fs.existsSync(persistedPath), true);
+
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+test("private storage neutralizes path traversal and Express does not serve private files", async () => {
+  const storage = getPrivateStorage();
+  const resolved = storage.resolvePath("../../etc/passwd");
+  assert.equal(path.basename(resolved), "passwd");
+  assert.ok(!resolved.includes(".."));
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address() as { port: number };
+
+  const statusCode = await new Promise<number>((resolve, reject) => {
+    http
+      .get(`http://127.0.0.1:${address.port}/storage/private-files/secret.zip`, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      })
+      .on("error", reject);
+  });
+
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  assert.equal(statusCode, 404);
+});
+
+test("isValidAdminPassword enforces signup password strength rules", () => {
+  assert.equal(isValidAdminPassword("weak"), false);
+  assert.equal(isValidAdminPassword("alllowercase1"), false);
+  assert.equal(isValidAdminPassword("ALLUPPERCASE1"), false);
+  assert.equal(isValidAdminPassword("AdminPass123"), true);
+});
+
+test("resolveMongoDbName defaults to pixelmart and blocks reserved database names", () => {
+  assert.equal(resolveMongoDbName(undefined), "pixelmart");
+  assert.equal(resolveMongoDbName("  "), "pixelmart");
+  assert.equal(resolveMongoDbName("pixelmart"), "pixelmart");
+  assert.equal(resolveMongoDbName("pixelmart_staging"), "pixelmart_staging");
+
+  assert.throws(() => resolveMongoDbName("test"), /reserved database/);
+  assert.throws(() => resolveMongoDbName("admin"), /reserved database/);
+  assert.throws(() => resolveMongoDbName("local"), /reserved database/);
+  assert.throws(() => resolveMongoDbName("pixel mart"), /invalid MongoDB database name/);
+});

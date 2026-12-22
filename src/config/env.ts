@@ -1,0 +1,105 @@
+import "dotenv/config";
+import path from "node:path";
+
+const DEV_FALLBACK_AUTH_SECRET =
+  "pixelmart-dev-only-secret-do-not-use-in-production-32ch";
+export const DEFAULT_MONGODB_DB_NAME = "pixelmart";
+export const DEFAULT_MAX_UPLOAD_MB = 4;
+export const DEFAULT_GRIDFS_BUCKET_NAME = "privateAssets";
+
+export function resolveMongoDbName(rawDbName?: string): string {
+  const target = rawDbName?.trim() || DEFAULT_MONGODB_DB_NAME;
+
+  if (target === "test" || target === "admin" || target === "local") {
+    throw new Error(
+      `FATAL: MONGODB_DB_NAME cannot target reserved database "${target}". Use "${DEFAULT_MONGODB_DB_NAME}" or an application-specific database name.`
+    );
+  }
+
+  if (/[/\\.\s"$*<>:|?]/.test(target)) {
+    throw new Error(
+      `FATAL: MONGODB_DB_NAME "${target}" contains invalid MongoDB database name characters.`
+    );
+  }
+
+  return target;
+}
+
+export function normalizeUrl(raw: string | undefined, fallback: string): string {
+  const value = raw?.trim() || fallback;
+  return value.replace(/\/+$/, "");
+}
+
+export function resolveBetterAuthSecret(params: {
+  nodeEnv: string;
+  rawSecret?: string;
+}): string {
+  const trimmed = params.rawSecret?.trim() || "";
+  const isProd = params.nodeEnv === "production";
+
+  if (isProd) {
+    if (
+      !trimmed ||
+      trimmed.length < 32 ||
+      trimmed === DEV_FALLBACK_AUTH_SECRET ||
+      trimmed.includes("replace-with")
+    ) {
+      throw new Error(
+        "FATAL: BETTER_AUTH_SECRET must be set to a strong random string (at least 32 characters) in production."
+      );
+    }
+    return trimmed;
+  }
+
+  return trimmed || DEV_FALLBACK_AUTH_SECRET;
+}
+
+export function resolveMaxUploadMb(rawValue?: string): number {
+  const parsed = Number(rawValue ?? DEFAULT_MAX_UPLOAD_MB);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_MAX_UPLOAD_MB;
+  }
+  return parsed;
+}
+
+export function resolveGridFsBucketName(rawValue?: string): string {
+  const trimmed = (rawValue?.trim() || DEFAULT_GRIDFS_BUCKET_NAME).replace(/\.+$/, "");
+  if (!trimmed || /[/\\.\s"$*<>:|?\0]/.test(trimmed)) {
+    throw new Error(
+      `FATAL: GRIDFS_BUCKET_NAME "${rawValue ?? ""}" contains invalid characters.`
+    );
+  }
+  return trimmed;
+}
+
+const nodeEnv = process.env.NODE_ENV ?? "development";
+const parsedPort = Number(process.env.PORT ?? 5000);
+
+export const env = {
+  port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 5000,
+  nodeEnv,
+  clientUrl: normalizeUrl(process.env.CLIENT_URL, "http://localhost:3000"),
+  mongodbUri: process.env.MONGODB_URI?.trim() || "",
+  mongodbDbName: resolveMongoDbName(process.env.MONGODB_DB_NAME),
+  betterAuthSecret: resolveBetterAuthSecret({
+    nodeEnv,
+    rawSecret: process.env.BETTER_AUTH_SECRET,
+  }),
+  betterAuthUrl: normalizeUrl(process.env.BETTER_AUTH_URL, "http://localhost:5000"),
+  googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || "",
+  stripeSecretKey: process.env.STRIPE_SECRET_KEY?.trim() || "",
+  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || "",
+  aiApiKey: process.env.AI_API_KEY?.trim() || "",
+  storageDriver: (process.env.STORAGE_DRIVER?.trim().toLowerCase() || "local") as
+    | "local"
+    | "gridfs",
+  privateStorageDir: path.resolve(
+    process.env.PRIVATE_STORAGE_DIR?.trim() ||
+      path.join(process.cwd(), "storage", "private-files")
+  ),
+  gridfsBucketName: resolveGridFsBucketName(process.env.GRIDFS_BUCKET_NAME),
+  maxUploadMb: resolveMaxUploadMb(process.env.MAX_UPLOAD_MB),
+  seedAdminEmail: process.env.SEED_ADMIN_EMAIL?.trim() || "",
+  seedAdminPassword: process.env.SEED_ADMIN_PASSWORD?.trim() || "",
+};
