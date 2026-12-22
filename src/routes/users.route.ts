@@ -10,7 +10,15 @@ const usersRouter = Router();
 
 const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
-  image: z.string().trim().max(500).optional(),
+  image: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      (value) => value === "" || /^https?:\/\/.+/i.test(value),
+      "Profile image must be a valid HTTP/HTTPS URL."
+    )
+    .optional(),
   phone: z.string().trim().max(30).optional(),
   bio: z.string().trim().max(500).optional(),
   storeName: z.string().trim().max(80).optional(),
@@ -153,6 +161,10 @@ usersRouter.patch("/me", verifyToken, async (req: Request, res: Response, next: 
       }
     }
 
+    if (Object.keys(updates).length === 0) {
+      throw new AppError("No profile fields were provided to update.", 400);
+    }
+
     const updated = await UserModel.findByIdAndUpdate(
       req.user!.id,
       { $set: updates },
@@ -160,6 +172,10 @@ usersRouter.patch("/me", verifyToken, async (req: Request, res: Response, next: 
     )
       .select("name email image role accountStatus phone bio storeName storeDescription sellerApplication")
       .lean();
+
+    if (!updated) {
+      throw new AppError("User not found.", 404);
+    }
 
     res.status(200).json({
       success: true,
@@ -179,6 +195,9 @@ usersRouter.get(
       const user = await UserModel.findById(req.user!.id)
         .select("role sellerApplication storeName storeDescription")
         .lean();
+      if (!user) {
+        throw new AppError("User not found.", 404);
+      }
       res.status(200).json({ success: true, data: user });
     } catch (error) {
       next(error);
