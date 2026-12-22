@@ -74,11 +74,26 @@ export function resolveGridFsBucketName(rawValue?: string): string {
 
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const parsedPort = Number(process.env.PORT ?? 5000);
+const clientUrl = normalizeUrl(process.env.CLIENT_URL, "http://localhost:3000");
+
+export function resolveCorsOrigins(
+  rawClientUrl: string,
+  rawCorsOrigins?: string
+): string[] {
+  const origins = [
+    normalizeUrl(rawClientUrl, "http://localhost:3000"),
+    ...(rawCorsOrigins?.split(",") ?? []),
+  ]
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return Array.from(new Set(origins));
+}
 
 export const env = {
   port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 5000,
   nodeEnv,
-  clientUrl: normalizeUrl(process.env.CLIENT_URL, "http://localhost:3000"),
+  clientUrl,
+  corsOrigins: resolveCorsOrigins(clientUrl, process.env.CORS_ORIGINS),
   mongodbUri: process.env.MONGODB_URI?.trim() || "",
   mongodbDbName: resolveMongoDbName(process.env.MONGODB_DB_NAME),
   betterAuthSecret: resolveBetterAuthSecret({

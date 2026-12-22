@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import mongoose from "mongoose";
 import multer from "multer";
 import { env } from "../config/env.js";
 
@@ -40,6 +41,18 @@ export function errorHandler(
     } else if (err.code === "LIMIT_FIELD_VALUE" || err.code === "LIMIT_FIELD_COUNT") {
       message = "Form metadata exceeds allowed multipart upload limits.";
     }
+  } else if (err instanceof mongoose.Error.CastError) {
+    statusCode = 400;
+    message = err.path
+      ? `Invalid value provided for ${err.path}.`
+      : "Invalid identifier provided.";
+  } else if (err instanceof mongoose.Error.ValidationError) {
+    statusCode = 400;
+    const firstError = Object.values(err.errors)[0];
+    message = firstError?.message || "Validation failed.";
+  } else if ((err as { code?: number }).code === 11000) {
+    statusCode = 409;
+    message = "A record with these details already exists.";
   }
 
   res.status(statusCode).json({

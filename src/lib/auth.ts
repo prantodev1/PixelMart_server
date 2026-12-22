@@ -19,7 +19,7 @@ function buildAuthInstance() {
     }),
     secret: env.betterAuthSecret,
     baseURL: env.betterAuthUrl,
-    trustedOrigins: [env.clientUrl],
+    trustedOrigins: env.corsOrigins,
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 6,

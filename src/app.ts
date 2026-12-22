@@ -47,7 +47,17 @@ export function createApp(options: CreateAppOptions = {}): Application {
   );
   app.use(
     cors({
-      origin: env.clientUrl,
+      origin: (
+        origin: string | undefined,
+        callback: (err: Error | null, allow?: boolean) => void
+      ) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.trim().replace(/\/+$/, "");
+        callback(null, env.corsOrigins.includes(normalized));
+      },
       credentials: true,
       methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization"],
@@ -59,11 +69,14 @@ export function createApp(options: CreateAppOptions = {}): Application {
     max: 400,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.path === "/health",
     message: {
       success: false,
       message: "Too many requests from this IP. Please try again later.",
     },
   });
+
+  app.use("/api", apiRateLimiter);
 
   // Lazily initialize MongoDB, Better Auth, and default categories on cold start without touching request streams
   app.use("/api", async (req: Request, _res: Response, next: NextFunction) => {
@@ -127,7 +140,6 @@ export function createApp(options: CreateAppOptions = {}): Application {
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
-  app.use("/api", apiRateLimiter);
 
   app.get("/", (_req: Request, res: Response) => {
     res.status(200).json({
