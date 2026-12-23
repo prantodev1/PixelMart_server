@@ -1,6 +1,6 @@
 import dns from "node:dns";
 import mongoose from "mongoose";
-import { env } from "./env.js";
+import { env, resolveDnsServers } from "./env.js";
 import { AppError } from "../middlewares/errorHandler.js";
 
 let dnsServersApplied = false;
@@ -15,10 +15,7 @@ function applyCustomDnsServers(): void {
   }
   dnsServersApplied = true;
 
-  const servers = (process.env.DNS_SERVERS ?? "")
-    .split(",")
-    .map((server) => server.trim())
-    .filter(Boolean);
+  const servers = resolveDnsServers(process.env.DNS_SERVERS);
   if (servers.length === 0) {
     return;
   }

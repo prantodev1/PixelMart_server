@@ -8,6 +8,7 @@ import app from "../src/app.js";
 import {
   normalizeUrl,
   resolveBetterAuthSecret,
+  resolveDnsServers,
   resolveMongoDbName,
 } from "../src/config/env.js";
 import { isValidAdminPassword } from "../src/config/seed.js";
@@ -48,6 +49,15 @@ test("production BETTER_AUTH_SECRET validation fails fast when missing or weak",
 test("normalizeUrl strips trailing slashes consistently", () => {
   assert.equal(normalizeUrl("http://localhost:5000///", "http://fallback"), "http://localhost:5000");
   assert.equal(normalizeUrl(undefined, "http://localhost:3000/"), "http://localhost:3000");
+});
+
+test("resolveDnsServers parses, trims, and deduplicates custom resolvers", () => {
+  assert.deepEqual(resolveDnsServers(undefined), []);
+  assert.deepEqual(resolveDnsServers(" , "), []);
+  assert.deepEqual(
+    resolveDnsServers(" 8.8.8.8 , 1.1.1.1,8.8.8.8 ,"),
+    ["8.8.8.8", "1.1.1.1"]
+  );
 });
 
 test("parseProductFilterParams handles empty strings safely and rejects invalid ranges", () => {

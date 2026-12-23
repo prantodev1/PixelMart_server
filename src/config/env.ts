@@ -64,6 +64,17 @@ export function resolveBetterAuthSecret(params: {
   return trimmed || DEV_FALLBACK_AUTH_SECRET;
 }
 
+export function resolveDnsServers(rawValue?: string): string[] {
+  return Array.from(
+    new Set(
+      (rawValue ?? "")
+        .split(",")
+        .map((server) => server.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
 export function resolveMaxUploadMb(rawValue?: string): number {
   const parsed = Number(rawValue ?? DEFAULT_MAX_UPLOAD_MB);
   if (!Number.isFinite(parsed) || parsed <= 0) {
