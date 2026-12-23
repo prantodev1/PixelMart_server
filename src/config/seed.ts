@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { env } from "./env.js";
 import { getAuth } from "../lib/auth.js";
-import { getPrivateStorage } from "../lib/storage.js";
+import { getPrivateStorage, type PrivateStorageProvider } from "../lib/storage.js";
 import { CategoryModel } from "../models/Category.model.js";
 import { ProductModel } from "../models/Product.model.js";
 import { UserModel } from "../models/User.model.js";
@@ -219,11 +219,63 @@ const DEMO_PRODUCTS = [
   },
 ] as const;
 
+type DemoProduct = (typeof DEMO_PRODUCTS)[number];
+
 function formatDemoFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
   return `${(kb / 1024).toFixed(2)} MB`;
+}
+
+async function writeDemoAsset(
+  storage: PrivateStorageProvider,
+  demo: DemoProduct
+): Promise<void> {
+  const assetBuffer = Buffer.from(demo.assetContent, "utf8");
+  const storageKey = `${demo.slug}-demo.${demo.fileExtension}`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelmart-demo-"));
+  const tempFilePath = path.join(tempDir, `${demo.slug}.${demo.fileExtension}`);
+
+  try {
+    fs.writeFileSync(tempFilePath, assetBuffer);
+    await storage.putFile({
+      storageKey,
+      tempFilePath,
+      contentType: "application/octet-stream",
+    });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Backfills demo product assets into the active private storage (e.g. GridFS
+ * on Vercel) when the product records already exist in MongoDB but their
+ * local development files are unavailable on the serverless filesystem.
+ */
+export async function ensureDemoProductAssets(
+  storage: PrivateStorageProvider = getPrivateStorage(),
+  demoProductExists: (slug: string, storageKey: string) => Promise<boolean> = async (
+    slug,
+    storageKey
+  ) => Boolean(await ProductModel.exists({ slug, fileStorageKey: storageKey }))
+): Promise<number> {
+  let restoredCount = 0;
+
+  for (const demo of DEMO_PRODUCTS) {
+    const storageKey = `${demo.slug}-demo.${demo.fileExtension}`;
+    if (await storage.exists(storageKey)) {
+      continue;
+    }
+    if (!(await demoProductExists(demo.slug, storageKey))) {
+      continue;
+    }
+    await writeDemoAsset(storage, demo);
+    restoredCount += 1;
+  }
+
+  return restoredCount;
 }
 
 export async function seedDemoProducts(): Promise<number> {
@@ -292,19 +344,8 @@ export async function seedDemoProducts(): Promise<number> {
 
     const assetBuffer = Buffer.from(demo.assetContent, "utf8");
     const storageKey = `${demo.slug}-demo.${demo.fileExtension}`;
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelmart-demo-"));
-    const tempFilePath = path.join(tempDir, `${demo.slug}.${demo.fileExtension}`);
 
-    try {
-      fs.writeFileSync(tempFilePath, assetBuffer);
-      await storage.putFile({
-        storageKey,
-        tempFilePath,
-        contentType: "application/octet-stream",
-      });
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    await writeDemoAsset(storage, demo);
 
     const effectivePrice = demo.discountPrice ?? demo.regularPrice;
     const result = await ProductModel.updateOne(
@@ -384,6 +425,17 @@ async function executeStartupSeed(): Promise<void> {
         console.error("Demo product seed skipped:", error);
       }
     }
+  }
+
+  try {
+    const restoredAssets = await ensureDemoProductAssets();
+    if (restoredAssets > 0) {
+      console.log(
+        `Backfilled ${restoredAssets} demo product assets into ${env.storageDriver} storage.`
+      );
+    }
+  } catch (error) {
+    console.error("Demo product asset backfill skipped:", error);
   }
 
   if (env.seedAdminEmail && env.seedAdminPassword) {

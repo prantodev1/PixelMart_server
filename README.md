@@ -90,6 +90,8 @@ npm start
 - Private storage automatically switches to GridFS (`STORAGE_DRIVER=gridfs`) on Vercel and
   AWS Lambda because their project directory (`/var/task`) is read-only. You can also set
   `STORAGE_DRIVER=gridfs` explicitly; local `STORAGE_DRIVER=local` is overridden on those runtimes.
+- Demo product assets referenced by existing MongoDB product records are backfilled into the
+  active storage at startup when missing. For all local uploads, run `npm run migrate:gridfs`.
 - `MONGODB_DB_NAME` must be `pixelmart` or another application-specific database. Reserved
   names such as `test`, `admin`, and `local` are rejected.
 - Health check: `GET /api/health`

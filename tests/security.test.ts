@@ -11,7 +11,7 @@ import {
   resolveDnsServers,
   resolveMongoDbName,
 } from "../src/config/env.js";
-import { isValidAdminPassword } from "../src/config/seed.js";
+import { ensureDemoProductAssets, isValidAdminPassword } from "../src/config/seed.js";
 import { cleanupUploadedTempFile, getPrivateStorage } from "../src/lib/storage.js";
 import { parseProductFilterParams } from "../src/routes/products.route.js";
 
@@ -44,6 +44,25 @@ test("production BETTER_AUTH_SECRET validation fails fast when missing or weak",
     rawSecret: "",
   });
   assert.ok(devFallback.length >= 32);
+});
+
+test("ensureDemoProductAssets backfills missing demo files only for existing products", async () => {
+  const uploadedKeys: string[] = [];
+  const storage = {
+    exists: async () => false,
+    putFile: async (params: { storageKey: string; tempFilePath: string }) => {
+      assert.equal(fs.existsSync(params.tempFilePath), true);
+      uploadedKeys.push(params.storageKey);
+    },
+  } as unknown as Parameters<typeof ensureDemoProductAssets>[0];
+
+  const restored = await ensureDemoProductAssets(
+    storage,
+    async (slug) => slug === "saasflow-nextjs-admin-kit"
+  );
+
+  assert.equal(restored, 1);
+  assert.deepEqual(uploadedKeys, ["saasflow-nextjs-admin-kit-demo.zip"]);
 });
 
 test("normalizeUrl strips trailing slashes consistently", () => {
