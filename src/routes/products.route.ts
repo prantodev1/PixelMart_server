@@ -30,15 +30,73 @@ function makeSlug(title: string): string {
   return `${base}-${crypto.randomUUID().slice(0, 6)}`;
 }
 
-const createProductSchema = z.object({
+const previewImageUrlSchema = z
+  .string()
+  .trim()
+  .url("Preview image must be a valid URL.");
+
+function normalizePreviewImagesInput(value: unknown): unknown {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (typeof item === "string" ? item.trim() : item));
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return [];
+    }
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) =>
+            typeof item === "string" ? item.trim() : item
+          );
+        }
+      } catch {
+        // Fall back to delimiter parsing below.
+      }
+    }
+    return trimmed
+      .split(/\n|,/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return value;
+}
+
+const optionalDiscountPriceSchema = z.preprocess(
+  (value) => {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    if (typeof value === "string" && value.trim() === "") return null;
+    return value;
+  },
+  z
+    .union([
+      z.null(),
+      z.coerce
+        .number()
+        .refine(Number.isFinite, "Discount price must be a valid number.")
+        .min(0, "Discount price cannot be negative."),
+    ])
+    .optional()
+);
+
+export const createProductSchema = z.object({
   title: z.string().trim().min(3, "Product name must be at least 3 characters.").max(120),
   categoryId: z.string().trim().min(1, "Category is required."),
   shortDescription: z.string().trim().min(10, "Short description must be at least 10 characters.").max(320),
   fullDescription: z.string().trim().min(20, "Full description must be at least 20 characters.").max(8000),
   thumbnailUrl: z.string().trim().url("Thumbnail must be a valid image URL."),
-  previewImages: z.union([z.array(z.string().trim().url()), z.string()]).optional(),
+  previewImages: z.preprocess(
+    normalizePreviewImagesInput,
+    z.array(previewImageUrlSchema).optional()
+  ),
   regularPrice: z.coerce.number().min(1, "Regular price must be at least $1."),
-  discountPrice: z.union([z.coerce.number().min(0), z.literal(""), z.null()]).optional(),
+  discountPrice: optionalDiscountPriceSchema,
   tags: z.union([z.array(z.string()), z.string()]).optional(),
 });
 
@@ -403,6 +461,9 @@ sellerProductsRouter.post(
       if (!req.file) {
         throw new AppError("Digital product file is required.", 400);
       }
+      if (!req.file.size || req.file.size <= 0) {
+        throw new AppError("Selected digital product file is empty.", 400);
+      }
 
       const parsed = createProductSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -418,11 +479,7 @@ sellerProductsRouter.post(
         regularPrice,
       } = parsed.data;
 
-      const rawDiscount = parsed.data.discountPrice;
-      const discountPrice =
-        rawDiscount !== undefined && rawDiscount !== null && rawDiscount !== ""
-          ? Number(rawDiscount)
-          : null;
+      const discountPrice = parsed.data.discountPrice ?? null;
 
       if (discountPrice !== null && (discountPrice <= 0 || discountPrice >= regularPrice)) {
         throw new AppError("Discount price must be greater than $0 and less than regular price.", 400);
@@ -555,10 +612,10 @@ sellerProductsRouter.patch(
 
       const nextRegular = data.regularPrice ?? product.regularPrice;
       const nextDiscount =
-        data.discountPrice === "" || data.discountPrice === null
+        data.discountPrice === null
           ? null
           : data.discountPrice !== undefined
-          ? Number(data.discountPrice)
+          ? data.discountPrice
           : product.discountPrice ?? null;
 
       if (nextDiscount !== null && (nextDiscount <= 0 || nextDiscount >= nextRegular)) {
