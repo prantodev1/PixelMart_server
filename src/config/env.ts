@@ -93,6 +93,22 @@ export function resolveGridFsBucketName(rawValue?: string): string {
   return trimmed;
 }
 
+export function resolveStorageDriver(
+  rawDriver?: string,
+  isServerlessReadOnlyRuntime = false
+): string {
+  const normalized = rawDriver?.trim().toLowerCase() || "";
+  if (normalized === "gridfs") {
+    return "gridfs";
+  }
+  if (normalized && normalized !== "local") {
+    return normalized;
+  }
+  // Vercel/Lambda runtimes mount the project directory read-only (/var/task),
+  // so default to (and never allow local disk storage on) serverless deployments.
+  return isServerlessReadOnlyRuntime ? "gridfs" : "local";
+}
+
 export function resolveBooleanFlag(
   rawValue: string | undefined,
   fallback: boolean
@@ -113,6 +129,9 @@ export function resolveBooleanFlag(
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const parsedPort = Number(process.env.PORT ?? 5000);
 const clientUrl = normalizeUrl(process.env.CLIENT_URL, "http://localhost:3000");
+const isServerlessReadOnlyRuntime = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
 
 export function resolveCorsOrigins(
   rawClientUrl: string,
@@ -144,9 +163,10 @@ export const env = {
   stripeSecretKey: process.env.STRIPE_SECRET_KEY?.trim() || "",
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || "",
   aiApiKey: process.env.AI_API_KEY?.trim() || "",
-  storageDriver: (process.env.STORAGE_DRIVER?.trim().toLowerCase() || "local") as
-    | "local"
-    | "gridfs",
+  storageDriver: resolveStorageDriver(
+    process.env.STORAGE_DRIVER,
+    isServerlessReadOnlyRuntime
+  ) as "local" | "gridfs",
   privateStorageDir: path.resolve(
     process.env.PRIVATE_STORAGE_DIR?.trim() ||
       path.join(process.cwd(), "storage", "private-files")

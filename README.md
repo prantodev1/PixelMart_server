@@ -87,8 +87,9 @@ npm start
 
 ## Deployment Notes
 
-- On Vercel, set `STORAGE_DRIVER=gridfs` so uploaded digital assets are stored in MongoDB
-  GridFS instead of the read-only serverless filesystem.
+- Private storage automatically switches to GridFS (`STORAGE_DRIVER=gridfs`) on Vercel and
+  AWS Lambda because their project directory (`/var/task`) is read-only. You can also set
+  `STORAGE_DRIVER=gridfs` explicitly; local `STORAGE_DRIVER=local` is overridden on those runtimes.
 - `MONGODB_DB_NAME` must be `pixelmart` or another application-specific database. Reserved
   names such as `test`, `admin`, and `local` are rejected.
 - Health check: `GET /api/health`

@@ -16,6 +16,7 @@ import {
   env,
   resolveGridFsBucketName,
   resolveMaxUploadMb,
+  resolveStorageDriver,
 } from "../src/config/env.js";
 import { createServerInitializer } from "../src/lib/bootstrap.js";
 import {
@@ -262,6 +263,21 @@ test("GridFsPrivateStorageProvider deduplicates duplicate storageKeys and preser
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("resolveStorageDriver defaults to GridFS on read-only serverless runtimes", () => {
+  assert.equal(resolveStorageDriver(undefined, false), "local");
+  assert.equal(resolveStorageDriver("local", false), "local");
+  assert.equal(resolveStorageDriver("gridfs", false), "gridfs");
+
+  // Vercel/AWS Lambda do not allow writing into /var/task
+  assert.equal(resolveStorageDriver(undefined, true), "gridfs");
+  assert.equal(resolveStorageDriver("", true), "gridfs");
+  assert.equal(resolveStorageDriver("local", true), "gridfs");
+  assert.equal(resolveStorageDriver("gridfs", true), "gridfs");
+
+  // Unknown values still reach getPrivateStorage() so configuration errors stay explicit
+  assert.equal(resolveStorageDriver("s3", false), "s3");
 });
 
 test("sanitizeStorageKey and resolveGridFsBucketName reject invalid inputs", () => {
