@@ -11,7 +11,11 @@ import {
   resolveDnsServers,
   resolveMongoDbName,
 } from "../src/config/env.js";
-import { ensureDemoProductAssets, isValidAdminPassword } from "../src/config/seed.js";
+import {
+  buildDemoPdfBuffer,
+  ensureDemoProductAssets,
+  isValidAdminPassword,
+} from "../src/config/seed.js";
 import { cleanupUploadedTempFile, getPrivateStorage } from "../src/lib/storage.js";
 import { parseProductFilterParams } from "../src/routes/products.route.js";
 
@@ -46,23 +50,51 @@ test("production BETTER_AUTH_SECRET validation fails fast when missing or weak",
   assert.ok(devFallback.length >= 32);
 });
 
-test("ensureDemoProductAssets backfills missing demo files only for existing products", async () => {
+test("ensureDemoProductAssets uploads PDF files and migrates legacy demo metadata", async () => {
   const uploadedKeys: string[] = [];
+  const updatedProducts: Array<Record<string, unknown>> = [];
   const storage = {
     exists: async () => false,
+    stat: async () => ({ exists: false }),
     putFile: async (params: { storageKey: string; tempFilePath: string }) => {
-      assert.equal(fs.existsSync(params.tempFilePath), true);
+      const content = fs.readFileSync(params.tempFilePath, "utf8");
+      assert.ok(content.startsWith("%PDF-1.4"));
+      assert.ok(content.trimEnd().endsWith("%%EOF"));
       uploadedKeys.push(params.storageKey);
     },
   } as unknown as Parameters<typeof ensureDemoProductAssets>[0];
 
-  const restored = await ensureDemoProductAssets(
-    storage,
-    async (slug) => slug === "saasflow-nextjs-admin-kit"
-  );
+  const restored = await ensureDemoProductAssets(storage, {
+    findDemoProduct: async (slug) =>
+      slug === "saasflow-nextjs-admin-kit"
+        ? {
+            fileStorageKey: "saasflow-nextjs-admin-kit-demo.zip",
+            fileName: "saasflow-nextjs-admin-kit.zip",
+            fileType: "ZIP",
+            fileSizeBytes: 110,
+          }
+        : null,
+    updateDemoProduct: async (_slug, patch) => {
+      updatedProducts.push(patch);
+    },
+  });
 
   assert.equal(restored, 1);
-  assert.deepEqual(uploadedKeys, ["saasflow-nextjs-admin-kit-demo.zip"]);
+  assert.deepEqual(uploadedKeys, ["saasflow-nextjs-admin-kit-demo.pdf"]);
+  assert.equal(updatedProducts.length, 1);
+  assert.equal(updatedProducts[0].fileName, "saasflow-nextjs-admin-kit.pdf");
+  assert.equal(updatedProducts[0].fileType, "PDF");
+});
+
+test("buildDemoPdfBuffer produces a valid PDF with an xref table", () => {
+  const pdf = buildDemoPdfBuffer({
+    title: "Demo Kit",
+    assetContent: "Line one\nLine two (with parentheses)",
+  }).toString("ascii");
+  assert.ok(pdf.startsWith("%PDF-1.4\n"));
+  assert.match(pdf, /\/Type \/Catalog/);
+  assert.match(pdf, /xref\n0 6\n/);
+  assert.ok(pdf.trimEnd().endsWith("%%EOF"));
 });
 
 test("normalizeUrl strips trailing slashes consistently", () => {
