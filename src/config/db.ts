@@ -1,6 +1,34 @@
+import dns from "node:dns";
 import mongoose from "mongoose";
 import { env } from "./env.js";
 import { AppError } from "../middlewares/errorHandler.js";
+
+let dnsServersApplied = false;
+
+/**
+ * Allows overriding the Node.js DNS resolvers via DNS_SERVERS when local DNS
+ * blocks/refuses MongoDB Atlas SRV lookups (e.g. "8.8.8.8,1.1.1.1").
+ */
+function applyCustomDnsServers(): void {
+  if (dnsServersApplied || process.env.NODE_ENV === "test") {
+    return;
+  }
+  dnsServersApplied = true;
+
+  const servers = (process.env.DNS_SERVERS ?? "")
+    .split(",")
+    .map((server) => server.trim())
+    .filter(Boolean);
+  if (servers.length === 0) {
+    return;
+  }
+
+  try {
+    dns.setServers(servers);
+  } catch {
+    // Ignore invalid custom DNS settings and keep the system resolvers.
+  }
+}
 
 const READY_STATE_LABELS: Record<number, string> = {
   0: "disconnected",
@@ -52,6 +80,8 @@ export async function connectDatabase(
   if (pendingConnectPromise) {
     return pendingConnectPromise;
   }
+
+  applyCustomDnsServers();
 
   pendingConnectPromise = mongoose
     .connect(mongoUri, {

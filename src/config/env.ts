@@ -1,5 +1,15 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import path from "node:path";
+
+// Never load local development secrets into the test runner; tests must stay isolated and fast.
+const isTestRuntime =
+  process.env.NODE_ENV === "test" ||
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.includes("--test") ||
+  process.execArgv.some((arg) => arg === "--test" || arg.startsWith("--test-"));
+if (!isTestRuntime) {
+  dotenv.config();
+}
 
 const DEV_FALLBACK_AUTH_SECRET =
   "pixelmart-dev-only-secret-do-not-use-in-production-32ch";
@@ -72,6 +82,23 @@ export function resolveGridFsBucketName(rawValue?: string): string {
   return trimmed;
 }
 
+export function resolveBooleanFlag(
+  rawValue: string | undefined,
+  fallback: boolean
+): boolean {
+  const normalized = rawValue?.trim().toLowerCase();
+  if (!normalized) {
+    return fallback;
+  }
+  if (["1", "true", "yes", "on"].includes(normalized)) {
+    return true;
+  }
+  if (["0", "false", "no", "off"].includes(normalized)) {
+    return false;
+  }
+  return fallback;
+}
+
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const parsedPort = Number(process.env.PORT ?? 5000);
 const clientUrl = normalizeUrl(process.env.CLIENT_URL, "http://localhost:3000");
@@ -117,4 +144,8 @@ export const env = {
   maxUploadMb: resolveMaxUploadMb(process.env.MAX_UPLOAD_MB),
   seedAdminEmail: process.env.SEED_ADMIN_EMAIL?.trim() || "",
   seedAdminPassword: process.env.SEED_ADMIN_PASSWORD?.trim() || "",
+  seedDemoProducts: resolveBooleanFlag(
+    process.env.SEED_DEMO_PRODUCTS,
+    nodeEnv === "development" && !isTestRuntime
+  ),
 };

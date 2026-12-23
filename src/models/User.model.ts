@@ -54,7 +54,7 @@ const sellerApplicationSchema = new Schema<SellerApplicationSubdoc>(
 const userSchema = new Schema<IUser>(
   {
     name: { type: String, required: true, trim: true },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
     emailVerified: { type: Boolean, default: false },
     image: { type: String, default: "" },
     role: {
@@ -84,6 +84,7 @@ const userSchema = new Schema<IUser>(
   }
 );
 
+userSchema.index({ email: 1 }, { unique: true, name: "users_email_uidx" });
 userSchema.index({ "sellerApplication.status": 1, createdAt: -1 });
 userSchema.index({ role: 1, accountStatus: 1 });
 
