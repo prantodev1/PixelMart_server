@@ -8,9 +8,32 @@ import { getActiveDatabaseName } from "../config/db.js";
 import { env } from "../config/env.js";
 import { UserModel } from "../models/User.model.js";
 
+/**
+ * Resolves Google OAuth config from runtime environment variables.
+ * Reads process.env at auth initialization time (not just module load) so
+ * credentials injected by the runtime or edited before restart are honored.
+ */
+export function resolveGoogleSocialProvider() {
+  const clientId = (process.env.GOOGLE_CLIENT_ID?.trim() || env.googleClientId || "").trim();
+  const clientSecret = (
+    process.env.GOOGLE_CLIENT_SECRET?.trim() || env.googleClientSecret || ""
+  ).trim();
+  if (!clientId || !clientSecret) {
+    return null;
+  }
+  return {
+    google: {
+      clientId,
+      clientSecret,
+      redirectURI: `${env.clientUrl}/api/auth/callback/google`,
+    },
+  };
+}
+
 function buildAuthInstance() {
   const client = mongoose.connection.getClient() as unknown as MongoClient;
   const db = client.db(getActiveDatabaseName()) as unknown as Db;
+  const socialProviders = resolveGoogleSocialProvider();
 
   return betterAuth({
     database: mongodbAdapter(db, {
@@ -53,17 +76,7 @@ function buildAuthInstance() {
         }
       }),
     },
-    ...(env.googleClientId && env.googleClientSecret
-      ? {
-          socialProviders: {
-            google: {
-              clientId: env.googleClientId,
-              clientSecret: env.googleClientSecret,
-              redirectURI: `${env.clientUrl}/api/auth/callback/google`,
-            },
-          },
-        }
-      : {}),
+    ...(socialProviders ? { socialProviders } : {}),
     user: {
       modelName: "users",
       additionalFields: {
