@@ -173,6 +173,12 @@ export const env = {
   ),
   gridfsBucketName: resolveGridFsBucketName(process.env.GRIDFS_BUCKET_NAME),
   maxUploadMb: resolveMaxUploadMb(process.env.MAX_UPLOAD_MB),
+  businessName: process.env.BUSINESS_NAME?.trim() || "PixelMart",
+  businessAddress:
+    process.env.BUSINESS_ADDRESS?.trim() ||
+    "PixelMart Digital Marketplace, Online Store",
+  supportEmail: process.env.SUPPORT_EMAIL?.trim() || "support@pixelmart.com",
+  supportPhone: process.env.SUPPORT_PHONE?.trim() || "",
   seedAdminEmail: process.env.SEED_ADMIN_EMAIL?.trim() || "",
   seedAdminPassword: process.env.SEED_ADMIN_PASSWORD?.trim() || "",
   seedDemoProducts: resolveBooleanFlag(

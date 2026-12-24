@@ -24,6 +24,7 @@ export interface IUser extends Document {
   role: UserRole;
   accountStatus: AccountStatus;
   phone: string;
+  billingAddress?: string;
   bio: string;
   storeName: string;
   storeDescription: string;
@@ -70,6 +71,7 @@ const userSchema = new Schema<IUser>(
       index: true,
     },
     phone: { type: String, default: "", trim: true },
+    billingAddress: { type: String, default: "", trim: true },
     bio: { type: String, default: "", trim: true },
     storeName: { type: String, default: "", trim: true },
     storeDescription: { type: String, default: "", trim: true },

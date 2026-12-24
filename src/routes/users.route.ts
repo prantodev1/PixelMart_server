@@ -20,6 +20,7 @@ const updateProfileSchema = z.object({
     )
     .optional(),
   phone: z.string().trim().max(30).optional(),
+  billingAddress: z.string().trim().max(500).optional(),
   bio: z.string().trim().max(500).optional(),
   storeName: z.string().trim().max(80).optional(),
   storeDescription: z.string().trim().max(500).optional(),
@@ -128,7 +129,7 @@ usersRouter.get("/creators/:id", async (req: Request, res: Response, next: NextF
 usersRouter.get("/me", verifyToken, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await UserModel.findById(req.user!.id)
-      .select("name email image role accountStatus phone bio storeName storeDescription sellerApplication createdAt")
+      .select("name email image role accountStatus phone billingAddress bio storeName storeDescription sellerApplication createdAt")
       .lean();
 
     if (!user) {
@@ -152,6 +153,7 @@ usersRouter.patch("/me", verifyToken, async (req: Request, res: Response, next: 
     if (parsed.data.name !== undefined) updates.name = parsed.data.name;
     if (parsed.data.image !== undefined) updates.image = parsed.data.image;
     if (parsed.data.phone !== undefined) updates.phone = parsed.data.phone;
+    if (parsed.data.billingAddress !== undefined) updates.billingAddress = parsed.data.billingAddress;
     if (parsed.data.bio !== undefined) updates.bio = parsed.data.bio;
 
     if (req.user!.role === "seller" || req.user!.role === "admin") {
@@ -170,7 +172,7 @@ usersRouter.patch("/me", verifyToken, async (req: Request, res: Response, next: 
       { $set: updates },
       { new: true }
     )
-      .select("name email image role accountStatus phone bio storeName storeDescription sellerApplication")
+      .select("name email image role accountStatus phone billingAddress bio storeName storeDescription sellerApplication")
       .lean();
 
     if (!updated) {
