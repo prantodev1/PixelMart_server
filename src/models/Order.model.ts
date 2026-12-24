@@ -1,6 +1,6 @@
 import mongoose, { Schema, Types, type Document, type Model } from "mongoose";
 
-export type PaymentStatus = "pending" | "paid" | "failed" | "cancelled";
+export type PaymentStatus = "pending" | "paid" | "failed" | "cancelled" | "refunded";
 export type OrderStatus = "pending" | "completed" | "cancelled";
 
 export interface IOrderItem {
@@ -33,6 +33,11 @@ export interface IOrder extends Document {
   subtotal: number;
   discountAmount: number;
   totalAmount: number;
+  currency?: string;
+  taxAmount?: number;
+  shippingAmount?: number;
+  billingAddress?: string;
+  paymentMethod?: string;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
   fulfillmentStatus: FulfillmentStatus;
@@ -75,9 +80,14 @@ const orderSchema = new Schema<IOrder>(
     subtotal: { type: Number, required: true, min: 0 },
     discountAmount: { type: Number, default: 0, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
+    currency: { type: String, default: "usd", lowercase: true },
+    taxAmount: { type: Number, default: 0, min: 0 },
+    shippingAmount: { type: Number, default: 0, min: 0 },
+    billingAddress: { type: String, default: "", trim: true },
+    paymentMethod: { type: String, default: "", trim: true },
     paymentStatus: {
       type: String,
-      enum: ["pending", "paid", "failed", "cancelled"],
+      enum: ["pending", "paid", "failed", "cancelled", "refunded"],
       default: "pending",
       index: true,
     },

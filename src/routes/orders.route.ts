@@ -12,6 +12,10 @@ import { OrderModel } from "../models/Order.model.js";
 import { PaymentModel } from "../models/Payment.model.js";
 import { ProductModel } from "../models/Product.model.js";
 import { ReviewModel } from "../models/Review.model.js";
+import {
+  getPaymentInvoiceForOrder,
+  renderPaymentInvoicePdf,
+} from "../services/paymentInvoice.service.js";
 
 const ordersRouter = Router();
 
@@ -65,9 +69,26 @@ export async function stripeWebhookHandler(
       const session = event.data.object;
       const orderId = session.metadata?.orderId;
       if (orderId && Types.ObjectId.isValid(orderId)) {
+        // Enrich the webhook session with the charge/card details once so the
+        // verified Payment document stores complete gateway metadata.
+        let verifiedSession = session;
+        try {
+          const expanded = await stripe.checkout.sessions.retrieve(session.id, {
+            expand: ["payment_intent.latest_charge"],
+          });
+          if (
+            expanded &&
+            expanded.payment_status === session.payment_status &&
+            expanded.metadata?.orderId === session.metadata?.orderId
+          ) {
+            verifiedSession = expanded;
+          }
+        } catch {
+          // Fall back to the signed webhook session payload if retrieval fails.
+        }
         await fulfillPaidOrder({
           orderId,
-          stripeSession: session,
+          stripeSession: verifiedSession,
           verifiedSource: "webhook",
         });
       }
@@ -240,6 +261,7 @@ ordersRouter.post(
             orderNumber,
             buyerId: req.user!.id,
           },
+          billing_address_collection: "auto",
           success_url: `${env.clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}&order_id=${order._id}`,
           cancel_url: `${env.clientUrl}/payment/cancelled?order_id=${order._id}`,
         });
@@ -309,7 +331,7 @@ ordersRouter.post(
       }
 
       const session = await stripe.checkout.sessions.retrieve(sessionId, {
-        expand: ["payment_intent"],
+        expand: ["payment_intent.latest_charge"],
       });
       if (
         !session ||
@@ -538,6 +560,53 @@ ordersRouter.get(
       ]);
 
       res.status(200).json({ success: true, data: salesItems });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// Buyer or Admin: Downloadable payment invoice PDF (verified database + Stripe data)
+ordersRouter.get(
+  ["/:orderId/payment-pdf", "/:orderId/invoice", "/:orderId/payment-invoice", "/:orderId/receipt"],
+  verifyToken,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orderId = String(req.params.orderId);
+      if (!Types.ObjectId.isValid(orderId)) {
+        throw new AppError("Invalid order ID.", 400);
+      }
+
+      const orderRef = await OrderModel.findById(orderId).select("buyerId").lean();
+      if (!orderRef) {
+        throw new AppError("Order not found.", 404);
+      }
+
+      if (String(orderRef.buyerId) !== req.user!.id && req.user!.role !== "admin") {
+        throw new AppError("Forbidden: you can only download invoices for your own orders.", 403);
+      }
+
+      const invoice = await getPaymentInvoiceForOrder(orderId);
+      if (!invoice) {
+        throw new AppError("Order not found.", 404);
+      }
+
+      const pdf = renderPaymentInvoicePdf(invoice.data);
+      const wantsInline =
+        req.query.inline === "1" ||
+        req.query.inline === "true" ||
+        req.query.disposition === "inline";
+      const disposition = wantsInline ? "inline" : "attachment";
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Length", String(pdf.length));
+      res.setHeader(
+        "Content-Disposition",
+        `${disposition}; filename="${invoice.fileName.replace(/["\\\r\n]/g, "")}"`
+      );
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.status(200).send(pdf);
     } catch (error) {
       next(error);
     }
