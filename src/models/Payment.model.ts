@@ -13,6 +13,14 @@ export interface IPayment extends Document {
   status: PaymentStatus;
   stripeSessionId: string;
   stripePaymentIntentId?: string;
+  gatewayReferenceId?: string;
+  paymentMethod?: string;
+  cardBrand?: string;
+  cardLast4?: string;
+  refundStatus?: "none" | "pending" | "refunded" | "failed";
+  refundTransactionId?: string;
+  refundAmount?: number;
+  paidAt?: Date | null;
   validationDetails?: {
     paymentStatus?: string;
     customerEmail?: string | null;
@@ -36,12 +44,24 @@ const paymentSchema = new Schema<IPayment>(
     currency: { type: String, default: "usd", lowercase: true },
     status: {
       type: String,
-      enum: ["pending", "paid", "failed", "cancelled"],
+      enum: ["pending", "paid", "failed", "cancelled", "refunded"],
       default: "pending",
       index: true,
     },
     stripeSessionId: { type: String, default: "", index: true },
     stripePaymentIntentId: { type: String, default: "" },
+    gatewayReferenceId: { type: String, default: "" },
+    paymentMethod: { type: String, default: "", trim: true },
+    cardBrand: { type: String, default: "", trim: true },
+    cardLast4: { type: String, default: "", trim: true },
+    refundStatus: {
+      type: String,
+      enum: ["none", "pending", "refunded", "failed"],
+      default: "none",
+    },
+    refundTransactionId: { type: String, default: "", trim: true },
+    refundAmount: { type: Number, default: 0, min: 0 },
+    paidAt: { type: Date, default: null },
     validationDetails: {
       type: {
         paymentStatus: String,

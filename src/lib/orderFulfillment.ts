@@ -34,15 +34,40 @@ export interface OrderRecordForFulfillment {
   }>;
 }
 
+export interface StripeChargeLike {
+  id?: string;
+  created?: number;
+  paid?: boolean;
+  payment_method_details?: {
+    type?: string | null;
+    card?: { brand?: string | null; last4?: string | null } | null;
+  } | null;
+}
+
+export interface StripePaymentIntentLike {
+  id: string;
+  status?: string | null;
+  created?: number;
+  payment_method_types?: string[] | null;
+  latest_charge?: string | StripeChargeLike | null;
+  charges?: { data?: StripeChargeLike[] } | null;
+}
+
 export interface StripeSessionLike {
   id: string;
   payment_status: string;
   status?: string | null;
   currency?: string | null;
   amount_total?: number | null;
+  created?: number;
+  payment_method_types?: string[] | null;
   metadata?: Record<string, string> | null;
-  payment_intent?: string | { id: string } | null;
-  customer_details?: { email?: string | null } | null;
+  payment_intent?: string | StripePaymentIntentLike | null;
+  customer_details?: {
+    email?: string | null;
+    phone?: string | null;
+    name?: string | null;
+  } | null;
 }
 
 export interface FulfillmentStore {
@@ -62,6 +87,11 @@ export interface FulfillmentStore {
     customerEmail: string;
     amountTotal: number;
     verifiedSource: "verify-session" | "webhook";
+    gatewayReferenceId?: string;
+    paymentMethod?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    paidAt?: Date | null;
   }) => Promise<void>;
   incrementProductSales: (productId: string, quantity: number) => Promise<void>;
   markOrderItemSalesRecorded: (orderId: string, productId: string) => Promise<void>;
@@ -82,7 +112,7 @@ function isReplicaSetUnsupportedError(err: unknown): boolean {
   );
 }
 
-function createMongooseStore(session?: mongoose.ClientSession): FulfillmentStore {
+export function createMongooseStore(session?: mongoose.ClientSession): FulfillmentStore {
   const sessionOpt = session ? { session } : {};
 
   return {
@@ -117,22 +147,37 @@ function createMongooseStore(session?: mongoose.ClientSession): FulfillmentStore
       );
     },
     async markPaymentPaid(params) {
+      const setFields: Record<string, unknown> = {
+        status: "paid",
+        stripeSessionId: params.stripeSessionId,
+        stripePaymentIntentId: params.paymentIntentId,
+        validatedAt: params.validatedAt,
+        validationDetails: {
+          paymentStatus: params.paymentStatus,
+          customerEmail: params.customerEmail,
+          amountTotal: params.amountTotal,
+          verifiedSource: params.verifiedSource,
+        },
+      };
+      if (params.gatewayReferenceId) {
+        setFields.gatewayReferenceId = params.gatewayReferenceId;
+      }
+      if (params.paymentMethod) {
+        setFields.paymentMethod = params.paymentMethod;
+      }
+      if (params.cardBrand) {
+        setFields.cardBrand = params.cardBrand;
+      }
+      if (params.cardLast4 && /^\d{4}$/.test(params.cardLast4)) {
+        setFields.cardLast4 = params.cardLast4;
+      }
+      if (params.paidAt) {
+        setFields.paidAt = params.paidAt;
+      }
+
       await PaymentModel.updateOne(
         { orderId: params.orderId },
-        {
-          $set: {
-            status: "paid",
-            stripeSessionId: params.stripeSessionId,
-            stripePaymentIntentId: params.paymentIntentId,
-            validatedAt: params.validatedAt,
-            validationDetails: {
-              paymentStatus: params.paymentStatus,
-              customerEmail: params.customerEmail,
-              amountTotal: params.amountTotal,
-              verifiedSource: params.verifiedSource,
-            },
-          },
-        },
+        { $set: setFields },
         sessionOpt
       );
     },
@@ -276,10 +321,45 @@ async function executeFulfillmentSteps(params: {
   }
 
   try {
+    const paymentIntentObj =
+      stripeSession.payment_intent && typeof stripeSession.payment_intent === "object"
+        ? stripeSession.payment_intent
+        : null;
     const paymentIntentId =
       typeof stripeSession.payment_intent === "string"
         ? stripeSession.payment_intent
-        : stripeSession.payment_intent?.id || "";
+        : paymentIntentObj?.id || "";
+
+    const latestChargeObj =
+      paymentIntentObj?.latest_charge && typeof paymentIntentObj.latest_charge === "object"
+        ? paymentIntentObj.latest_charge
+        : paymentIntentObj?.charges?.data?.[0] ?? null;
+    const latestChargeId =
+      latestChargeObj?.id ||
+      (typeof paymentIntentObj?.latest_charge === "string"
+        ? paymentIntentObj.latest_charge
+        : "");
+    const chargeCard = latestChargeObj?.payment_method_details?.card;
+    const cardBrand =
+      typeof chargeCard?.brand === "string" ? chargeCard.brand.trim() : "";
+    const cardLast4 =
+      typeof chargeCard?.last4 === "string" && /^\d{4}$/.test(chargeCard.last4.trim())
+        ? chargeCard.last4.trim()
+        : "";
+    const paymentMethod =
+      stripeSession.payment_method_types?.[0] ||
+      paymentIntentObj?.payment_method_types?.[0] ||
+      latestChargeObj?.payment_method_details?.type ||
+      "";
+    const epochToDate = (seconds: unknown): Date | null =>
+      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+        ? new Date(seconds * 1000)
+        : null;
+    const paidAt =
+      epochToDate(latestChargeObj?.created) ||
+      epochToDate(paymentIntentObj?.created) ||
+      epochToDate(stripeSession.created) ||
+      new Date();
 
     await store.markPaymentPaid({
       orderId,
@@ -293,6 +373,11 @@ async function executeFulfillmentSteps(params: {
           ? stripeSession.amount_total / 100
           : leasedOrder.totalAmount,
       verifiedSource,
+      gatewayReferenceId: latestChargeId,
+      paymentMethod,
+      cardBrand,
+      cardLast4,
+      paidAt,
     });
 
     for (const item of leasedOrder.items) {
