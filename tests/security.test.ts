@@ -65,6 +65,7 @@ test("ensureDemoProductAssets uploads PDF files and migrates legacy demo metadat
   } as unknown as Parameters<typeof ensureDemoProductAssets>[0];
 
   const restored = await ensureDemoProductAssets(storage, {
+    loadPreviewImage: async () => null,
     findDemoProduct: async (slug) =>
       slug === "saasflow-nextjs-admin-kit"
         ? {
@@ -86,15 +87,45 @@ test("ensureDemoProductAssets uploads PDF files and migrates legacy demo metadat
   assert.equal(updatedProducts[0].fileType, "PDF");
 });
 
-test("buildDemoPdfBuffer produces a valid PDF with an xref table", () => {
+test("buildDemoPdfBuffer produces a valid multi-page PDF with an xref table", () => {
   const pdf = buildDemoPdfBuffer({
     title: "Demo Kit",
     assetContent: "Line one\nLine two (with parentheses)",
+    shortDescription: "A polished demo asset.",
+    fullDescription: "Longer description of the demo asset contents.",
+    highlights: ["First highlight", "Second highlight"],
+    slug: "demo-kit",
+    fileName: "demo-kit.pdf",
   }).toString("ascii");
   assert.ok(pdf.startsWith("%PDF-1.4\n"));
   assert.match(pdf, /\/Type \/Catalog/);
-  assert.match(pdf, /xref\n0 6\n/);
+  assert.match(pdf, /\/Type \/Pages \/Kids \[[^\]]+\] \/Count 3/);
+  assert.match(pdf, /xref\n0 \d+\n/);
+  assert.match(pdf, /startxref\n\d+\n%%EOF/);
+  assert.ok(pdf.includes("(Demo Kit) Tj"));
   assert.ok(pdf.trimEnd().endsWith("%%EOF"));
+});
+
+test("buildDemoPdfBuffer embeds a preview image on the Lumina design system PDF", () => {
+  const jpeg = Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03,
+    0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
+  ]);
+  const pdf = buildDemoPdfBuffer(
+    {
+      title: "Lumina UI Design System",
+      assetContent: "Design tokens and components.",
+      slug: "lumina-ui-design-system",
+      fileName: "lumina-ui-design-system.pdf",
+      shortDescription: "A design system.",
+      highlights: ["Color tokens"],
+    },
+    { previewImage: { data: jpeg, width: 16, height: 16 } }
+  ).toString("ascii");
+  assert.match(pdf, /\/Subtype \/Image/);
+  assert.match(pdf, /\/Filter \/DCTDecode/);
+  assert.ok(pdf.includes("COLOR TOKENS"));
+  assert.ok(pdf.includes("COMPONENT LIBRARY"));
 });
 
 test("normalizeUrl strips trailing slashes consistently", () => {

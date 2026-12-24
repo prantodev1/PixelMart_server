@@ -3,7 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { env } from "./env.js";
 import { getAuth } from "../lib/auth.js";
+import {
+  buildDemoPdfBuffer,
+  buildPreviewImage,
+  type PreviewImage,
+} from "../lib/demoPdf.js";
 import { getPrivateStorage, type PrivateStorageProvider } from "../lib/storage.js";
+
+export { buildDemoPdfBuffer } from "../lib/demoPdf.js";
 import { CategoryModel } from "../models/Category.model.js";
 import { OrderModel } from "../models/Order.model.js";
 import { ProductModel } from "../models/Product.model.js";
@@ -97,6 +104,12 @@ const DEMO_PRODUCTS = [
     totalSales: 42,
     assetContent:
       "PixelMart demo asset: SaaSFlow Next.js 16 Admin Kit\nIncludes dashboard templates, components, and setup guide.",
+    highlights: [
+      "Responsive dashboard shell with role-based navigation",
+      "Analytics widgets, charts, and reusable data table patterns",
+      "Billing, settings, and account management screens",
+      "Typed Next.js App Router structure ready to extend",
+    ],
   },
   {
     slug: "lumina-ui-design-system",
@@ -121,6 +134,12 @@ const DEMO_PRODUCTS = [
     totalSales: 35,
     assetContent:
       "PixelMart demo asset: Lumina UI Design System\nIncludes design tokens, components, and usage notes.",
+    highlights: [
+      "Color palette and semantic token system with hex references",
+      "Typography scale from display headings to captions",
+      "Buttons, inputs, badges, toggles, and widget templates",
+      "Application guidelines for spacing, radius, contrast, and motion",
+    ],
   },
   {
     slug: "mern-commerce-starter",
@@ -145,6 +164,12 @@ const DEMO_PRODUCTS = [
     totalSales: 28,
     assetContent:
       "PixelMart demo asset: MERN Commerce Starter\nIncludes backend, frontend, environment examples, and setup docs.",
+    highlights: [
+      "Stripe checkout flow with server-side payment verification",
+      "Product catalog, cart, and order management modules",
+      "Role-based auth for buyers, sellers, and admins",
+      "Environment examples and deployment checklist",
+    ],
   },
   {
     slug: "aurora-3d-icon-pack",
@@ -169,6 +194,12 @@ const DEMO_PRODUCTS = [
     totalSales: 21,
     assetContent:
       "PixelMart demo asset: Aurora 3D Icon Pack\nIncludes 60 categorized 3D icons and license notes.",
+    highlights: [
+      "60 glossy 3D icons organized by product theme",
+      "Consistent lighting and transparent backgrounds",
+      "Analytics, commerce, communication, and security sets",
+      "Usage and license notes for commercial projects",
+    ],
   },
   {
     slug: "frontend-interview-playbook",
@@ -193,6 +224,12 @@ const DEMO_PRODUCTS = [
     totalSales: 17,
     assetContent:
       "PixelMart demo asset: Frontend Interview Playbook\nIncludes interview chapters, exercises, and reference notes.",
+    highlights: [
+      "JavaScript fundamentals and browser performance chapters",
+      "React architecture and frontend system design prompts",
+      "Worked exercises with structured answer notes",
+      "Accessibility and debugging quick-reference checklists",
+    ],
   },
   {
     slug: "startup-pitch-deck-template",
@@ -217,6 +254,12 @@ const DEMO_PRODUCTS = [
     totalSales: 12,
     assetContent:
       "PixelMart demo asset: Startup Pitch Deck Template\nIncludes 24 editable investor presentation slides.",
+    highlights: [
+      "24 editable investor slides with consistent visual styling",
+      "Problem, solution, market, traction, roadmap, and team layouts",
+      "Editable charts and metrics slides for fundraising data",
+      "Presenter notes and customization checklist",
+    ],
   },
 ] as const;
 
@@ -229,77 +272,34 @@ export function formatDemoFileSize(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
-function escapePdfText(value: string): string {
-  return value
-    .replace(/[^\x20-\x7E]/g, " ")
-    .replace(/\\/g, "\\\\")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)");
-}
+const previewImageCache = new Map<string, PreviewImage | null>();
 
-function wrapPdfText(value: string, maxChars = 86): string[] {
-  const words = value.trim().split(/\s+/);
-  const lines: string[] = [];
-  let current = "";
+async function fetchPreviewImage(url: string): Promise<PreviewImage | null> {
+  const cached = previewImageCache.get(url);
+  if (cached !== undefined) {
+    return cached;
+  }
 
-  for (const word of words) {
-    if (!current) {
-      current = word;
-    } else if (`${current} ${word}`.length <= maxChars) {
-      current = `${current} ${word}`;
-    } else {
-      lines.push(current);
-      current = word;
+  let image: PreviewImage | null = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "image/jpeg,image/*;q=0.8" },
+      signal: controller.signal,
+    });
+    if (response.ok) {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      image = buildPreviewImage(buffer);
     }
+  } catch {
+    image = null;
+  } finally {
+    clearTimeout(timer);
   }
-  if (current) {
-    lines.push(current);
-  }
-  return lines.length > 0 ? lines : [""];
-}
 
-/**
- * Builds a small valid PDF info document for seeded demo products so every
- * demo download is a readable PDF rather than a ZIP/PPTX/Figma placeholder.
- */
-export function buildDemoPdfBuffer(demo: Pick<DemoProduct, "title" | "assetContent">): Buffer {
-  const bodyLines = demo.assetContent
-    .split(/\r?\n/)
-    .flatMap((line) => wrapPdfText(line));
-  const contentLines = [
-    `(${escapePdfText(demo.title)}) Tj`,
-    "/F1 11 Tf",
-    "0 -26 Td",
-    ...bodyLines.flatMap((line, index) => [
-      ...(index === 0 ? [] : ["0 -18 Td"]),
-      `(${escapePdfText(line)}) Tj`,
-    ]),
-  ].join("\n");
-
-  const stream = `BT\n/F1 18 Tf\n50 752 Td\n${contentLines}\nET`;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-    `<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets: number[] = [];
-  objects.forEach((body, index) => {
-    offsets.push(Buffer.byteLength(pdf, "ascii"));
-    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
-  });
-
-  const xrefOffset = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets) {
-    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-
-  return Buffer.from(pdf, "ascii");
+  previewImageCache.set(url, image);
+  return image;
 }
 
 function getDemoStorageKey(demo: DemoProduct): string {
@@ -308,9 +308,9 @@ function getDemoStorageKey(demo: DemoProduct): string {
 
 async function writeDemoAsset(
   storage: PrivateStorageProvider,
-  demo: DemoProduct
+  demo: DemoProduct,
+  assetBuffer: Buffer
 ): Promise<void> {
-  const assetBuffer = buildDemoPdfBuffer(demo);
   const storageKey = getDemoStorageKey(demo);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelmart-demo-"));
   const tempFilePath = path.join(tempDir, `${demo.slug}.${demo.fileExtension}`);
@@ -347,6 +347,7 @@ export interface EnsureDemoAssetOptions {
       fileSizeLabel: string;
     }
   ) => Promise<unknown>;
+  loadPreviewImage?: (url: string) => Promise<PreviewImage | null>;
 }
 
 /**
@@ -370,6 +371,7 @@ export async function ensureDemoProductAssets(
       await ProductModel.updateOne({ slug }, { $set: patch });
     });
 
+  const loadPreviewImage = options.loadPreviewImage ?? fetchPreviewImage;
   let restoredCount = 0;
 
   for (const demo of DEMO_PRODUCTS) {
@@ -379,7 +381,8 @@ export async function ensureDemoProductAssets(
     }
 
     const storageKey = getDemoStorageKey(demo);
-    const assetBuffer = buildDemoPdfBuffer(demo);
+    const previewImage = await loadPreviewImage(demo.thumbnailUrl);
+    const assetBuffer = buildDemoPdfBuffer(demo, { previewImage });
     const patch = {
       fileStorageKey: storageKey,
       fileName: demo.fileName,
@@ -391,7 +394,7 @@ export async function ensureDemoProductAssets(
     let changed = false;
     const existingFile = await storage.stat(storageKey);
     if (!existingFile.exists || existingFile.sizeBytes !== assetBuffer.length) {
-      await writeDemoAsset(storage, demo);
+      await writeDemoAsset(storage, demo, assetBuffer);
       changed = true;
     }
     if (
@@ -488,10 +491,11 @@ export async function seedDemoProducts(): Promise<number> {
       continue;
     }
 
-    const assetBuffer = buildDemoPdfBuffer(demo);
+    const previewImage = await fetchPreviewImage(demo.thumbnailUrl);
+    const assetBuffer = buildDemoPdfBuffer(demo, { previewImage });
     const storageKey = getDemoStorageKey(demo);
 
-    await writeDemoAsset(storage, demo);
+    await writeDemoAsset(storage, demo, assetBuffer);
 
     const effectivePrice = demo.discountPrice ?? demo.regularPrice;
     const result = await ProductModel.updateOne(
