@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { Types } from "mongoose";
 import { z } from "zod";
 import { auditAdminAction } from "../lib/auditLog.js";
+import { buildOrdersCsv } from "../lib/csv.js";
 import { recalculateProductRating } from "../lib/rating.js";
 import { getPrivateStorage } from "../lib/storage.js";
 import { AppError } from "../middlewares/errorHandler.js";
@@ -505,26 +506,33 @@ export function buildPaginationMeta(
   };
 }
 
+export const MAX_ADMIN_ORDER_EXPORT_ROWS = 5000;
+
+export function buildAdminOrdersFilter(query: Record<string, unknown>): Record<string, unknown> {
+  const search = typeof query.search === "string" ? query.search.trim() : "";
+  const status = typeof query.status === "string" ? query.status.trim() : "";
+
+  const filter: Record<string, unknown> = {};
+  if (status && status !== "all") {
+    filter.paymentStatus = status;
+  }
+  if (search) {
+    const regex = new RegExp(escapeRegex(search), "i");
+    filter.$or = [{ orderNumber: regex }, { buyerEmail: regex }, { buyerName: regex }];
+  }
+  return filter;
+}
+
 export async function handleGetAdminOrders(
   req: Request,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
-    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
-    const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
     const { page, limit, skip } = parseAdminOrdersPagination(
       req.query as Record<string, unknown>
     );
-
-    const filter: Record<string, unknown> = {};
-    if (status && status !== "all") {
-      filter.paymentStatus = status;
-    }
-    if (search) {
-      const regex = new RegExp(escapeRegex(search), "i");
-      filter.$or = [{ orderNumber: regex }, { buyerEmail: regex }, { buyerName: regex }];
-    }
+    const filter = buildAdminOrdersFilter(req.query as Record<string, unknown>);
 
     const [orders, totalCount] = await Promise.all([
       OrderModel.find(filter)
@@ -547,6 +555,73 @@ export async function handleGetAdminOrders(
 }
 
 adminRouter.get("/orders", handleGetAdminOrders);
+
+export async function handleExportAdminOrders(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const filter = buildAdminOrdersFilter(req.query as Record<string, unknown>);
+    const orders = await OrderModel.find(filter)
+      .select(
+        "orderNumber createdAt buyerName buyerEmail paymentStatus orderStatus items subtotal discountAmount totalAmount currency"
+      )
+      .sort({ createdAt: -1 })
+      .limit(MAX_ADMIN_ORDER_EXPORT_ROWS + 1)
+      .lean();
+
+    if (orders.length > MAX_ADMIN_ORDER_EXPORT_ROWS) {
+      throw new AppError(
+        `Export is limited to the ${MAX_ADMIN_ORDER_EXPORT_ROWS} most recent matching orders. Narrow the filters and try again.`,
+        400
+      );
+    }
+
+    const csv = buildOrdersCsv(
+      orders.map((order) => ({
+        orderNumber: order.orderNumber,
+        createdAt: order.createdAt,
+        buyerName: order.buyerName,
+        buyerEmail: order.buyerEmail,
+        paymentStatus: order.paymentStatus,
+        orderStatus: order.orderStatus,
+        itemCount: order.items.reduce((sum, item) => sum + (item.quantity || 0), 0),
+        items: order.items.map((item) => item.title).join("; "),
+        subtotal: Number(order.subtotal || 0),
+        discountAmount: Number(order.discountAmount || 0),
+        totalAmount: Number(order.totalAmount || 0),
+        currency: (order.currency || "usd").toUpperCase(),
+      }))
+    );
+
+    const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    await auditAdminAction(req, {
+      action: "orders.exported",
+      targetType: "order",
+      targetId: "orders",
+      targetLabel: `${orders.length} ${orders.length === 1 ? "order" : "orders"}`,
+      summary: `Exported ${orders.length} matching orders to CSV.`,
+      metadata: {
+        rowCount: orders.length,
+        status: status && status !== "all" ? status : "all",
+        ...(search ? { search } : {}),
+      },
+    });
+
+    const fileName = `pixelmart-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.status(200).send(csv);
+  } catch (error) {
+    next(error);
+  }
+}
+
+adminRouter.get("/orders/export", handleExportAdminOrders);
 
 // 5. Payment Management
 adminRouter.get("/payments", async (req: Request, res: Response, next: NextFunction) => {
