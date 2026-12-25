@@ -19,6 +19,7 @@ import ordersRouter, { stripeWebhookHandler } from "./routes/orders.route.js";
 import productsRouter, { sellerProductsRouter } from "./routes/products.route.js";
 import reviewsRouter from "./routes/reviews.route.js";
 import usersRouter from "./routes/users.route.js";
+import wishlistRouter from "./routes/wishlist.route.js";
 
 type HelmetFactory = (
   options?: Readonly<HelmetOptions>
@@ -156,6 +157,7 @@ export function createApp(options: CreateAppOptions = {}): Application {
   app.use("/api/products", productsRouter);
   app.use("/api/seller/products", sellerProductsRouter);
   app.use("/api/orders", ordersRouter);
+  app.use("/api/wishlist", wishlistRouter);
   app.use("/api/reviews", reviewsRouter);
   app.use("/api/dashboard", dashboardRouter);
   app.use("/api/admin", adminRouter);
