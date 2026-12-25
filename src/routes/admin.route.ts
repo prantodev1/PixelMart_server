@@ -1,10 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { Types } from "mongoose";
 import { z } from "zod";
+import { auditAdminAction } from "../lib/auditLog.js";
 import { recalculateProductRating } from "../lib/rating.js";
 import { getPrivateStorage } from "../lib/storage.js";
 import { AppError } from "../middlewares/errorHandler.js";
 import { verifyAdmin, verifyToken } from "../middlewares/auth.middleware.js";
+import { AuditLogModel } from "../models/AuditLog.model.js";
 import { OrderModel } from "../models/Order.model.js";
 import { PaymentModel } from "../models/Payment.model.js";
 import { ProductModel } from "../models/Product.model.js";
@@ -76,8 +78,18 @@ adminRouter.patch("/users/:id/role", async (req: Request, res: Response, next: N
       }
     }
 
+    const previousRole = user.role;
     user.role = parsed.data.role;
     await user.save();
+
+    await auditAdminAction(req, {
+      action: "user.role_changed",
+      targetType: "user",
+      targetId: String(user._id),
+      targetLabel: user.email,
+      summary: `Changed role for ${user.email} from ${previousRole} to ${user.role}.`,
+      metadata: { previousRole, newRole: user.role },
+    });
 
     res.status(200).json({
       success: true,
@@ -120,8 +132,21 @@ adminRouter.patch("/users/:id/status", async (req: Request, res: Response, next:
       }
     }
 
+    const previousStatus = user.accountStatus;
     user.accountStatus = parsed.data.accountStatus;
     await user.save();
+
+    await auditAdminAction(req, {
+      action: "user.status_changed",
+      targetType: "user",
+      targetId: String(user._id),
+      targetLabel: user.email,
+      summary:
+        user.accountStatus === "blocked"
+          ? `Blocked account for ${user.email}.`
+          : `Unblocked account for ${user.email}.`,
+      metadata: { previousStatus, newStatus: user.accountStatus },
+    });
 
     res.status(200).json({
       success: true,
@@ -199,6 +224,21 @@ adminRouter.patch(
 
       await user.save();
 
+      await auditAdminAction(req, {
+        action: `seller_application.${parsed.data.decision}`,
+        targetType: "seller_application",
+        targetId: String(user._id),
+        targetLabel: user.email,
+        summary: `${parsed.data.decision === "approved" ? "Approved" : "Rejected"} seller application for ${user.email} (${user.sellerApplication.storeName}).`,
+        metadata: {
+          decision: parsed.data.decision,
+          storeName: user.sellerApplication.storeName,
+          ...(parsed.data.decision === "rejected"
+            ? { rejectionReason: parsed.data.rejectionReason }
+            : {}),
+        },
+      });
+
       res.status(200).json({
         success: true,
         message: `Seller application ${parsed.data.decision}.`,
@@ -260,10 +300,26 @@ adminRouter.patch("/products/:id/status", async (req: Request, res: Response, ne
       throw new AppError("Product not found.", 404);
     }
 
+    const previousStatus = product.status;
     product.status = parsed.data.status;
     product.rejectionReason =
       parsed.data.status === "rejected" ? parsed.data.rejectionReason : "";
     await product.save();
+
+    await auditAdminAction(req, {
+      action: "product.status_changed",
+      targetType: "product",
+      targetId: String(product._id),
+      targetLabel: product.title,
+      summary: `Changed product "${product.title}" status from ${previousStatus} to ${product.status}.`,
+      metadata: {
+        previousStatus,
+        newStatus: product.status,
+        ...(product.status === "rejected"
+          ? { rejectionReason: parsed.data.rejectionReason }
+          : {}),
+      },
+    });
 
     res.status(200).json({
       success: true,
@@ -294,6 +350,14 @@ adminRouter.delete("/products/:id", async (req: Request, res: Response, next: Ne
     if (hasPaidOrders) {
       product.status = "archived";
       await product.save();
+      await auditAdminAction(req, {
+        action: "product.archived",
+        targetType: "product",
+        targetId: String(product._id),
+        targetLabel: product.title,
+        summary: `Archived product "${product.title}" instead of deleting it because paid orders exist.`,
+        metadata: { reason: "paid_orders" },
+      });
       res.status(200).json({
         success: true,
         message: "Product has paid orders, so it was archived instead of permanently deleted.",
@@ -301,10 +365,20 @@ adminRouter.delete("/products/:id", async (req: Request, res: Response, next: Ne
       return;
     }
 
+    const deletedTitle = product.title;
     if (product.fileStorageKey) {
       await getPrivateStorage().deleteFile(product.fileStorageKey);
     }
     await product.deleteOne();
+
+    await auditAdminAction(req, {
+      action: "product.deleted",
+      targetType: "product",
+      targetId: productId,
+      targetLabel: deletedTitle,
+      summary: `Permanently deleted product "${deletedTitle}".`,
+      metadata: { status: product.status },
+    });
 
     res.status(200).json({
       success: true,
@@ -315,7 +389,72 @@ adminRouter.delete("/products/:id", async (req: Request, res: Response, next: Ne
   }
 });
 
-// 4. Order Management (Read-only audit; Admins cannot manually mark unverified orders paid)
+// 4. Admin Audit Trail (read-only)
+export const DEFAULT_ADMIN_AUDIT_PAGE_SIZE = 20;
+export const MAX_ADMIN_AUDIT_PAGE_SIZE = 100;
+
+export function parseAdminAuditPagination(query: Record<string, unknown>) {
+  const page = parsePositiveIntegerQuery(query.page, "page") ?? 1;
+  const rawLimit =
+    parsePositiveIntegerQuery(query.limit, "limit") ?? DEFAULT_ADMIN_AUDIT_PAGE_SIZE;
+  const limit = Math.min(rawLimit, MAX_ADMIN_AUDIT_PAGE_SIZE);
+  return {
+    page,
+    limit,
+    skip: (page - 1) * limit,
+  };
+}
+
+export async function handleGetAdminAuditLogs(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const action = typeof req.query.action === "string" ? req.query.action.trim() : "";
+    const targetType =
+      typeof req.query.targetType === "string" ? req.query.targetType.trim() : "";
+    const { page, limit, skip } = parseAdminAuditPagination(
+      req.query as Record<string, unknown>
+    );
+
+    const filter: Record<string, unknown> = {};
+    if (action && action !== "all") filter.action = action;
+    if (targetType && targetType !== "all") filter.targetType = targetType;
+    if (search) {
+      const regex = new RegExp(escapeRegex(search), "i");
+      filter.$or = [
+        { actorEmail: regex },
+        { actorName: regex },
+        { targetLabel: regex },
+        { targetId: regex },
+        { summary: regex },
+      ];
+    }
+
+    const [logs, totalCount] = await Promise.all([
+      AuditLogModel.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      AuditLogModel.countDocuments(filter),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: logs,
+      pagination: buildPaginationMeta(totalCount, page, limit),
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+adminRouter.get("/audit-logs", handleGetAdminAuditLogs);
+
+// 5. Order Management (Read-only audit; Admins cannot manually mark unverified orders paid)
 export const DEFAULT_ADMIN_ORDERS_PAGE_SIZE = 10;
 export const MAX_ADMIN_ORDERS_PAGE_SIZE = 50;
 
@@ -477,6 +616,20 @@ adminRouter.patch(
       await review.save();
 
       await recalculateProductRating(review.productId);
+
+      await auditAdminAction(req, {
+        action: "review.removed",
+        targetType: "review",
+        targetId: String(review._id),
+        targetLabel: review.productTitle,
+        summary: `Removed review by ${review.buyerName} on "${review.productTitle}".`,
+        metadata: {
+          productId: String(review.productId),
+          buyerName: review.buyerName,
+          rating: review.rating,
+          moderationReason: parsed.data.moderationReason,
+        },
+      });
 
       res.status(200).json({
         success: true,
