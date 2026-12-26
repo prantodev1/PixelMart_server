@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
 import { toNodeHandler } from "better-auth/node";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -41,6 +42,15 @@ export function createApp(options: CreateAppOptions = {}): Application {
 
   app.set("trust proxy", 1);
 
+  // Attach a server-generated correlation ID to every request/response so
+  // errors and logs can be traced without trusting client-supplied values.
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    const requestId = randomUUID();
+    res.locals.requestId = requestId;
+    res.setHeader("X-Request-Id", requestId);
+    next();
+  });
+
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -61,9 +71,33 @@ export function createApp(options: CreateAppOptions = {}): Application {
       },
       credentials: true,
       methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"],
+      allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+      exposedHeaders: ["Content-Disposition", "X-Request-Id"],
     })
   );
+
+  // Authenticated and account-related API responses must never be cached by
+  // browsers or intermediary proxies. Individual handlers may add stricter
+  // headers (for example the CSV export endpoint).
+  const noStoreApiPrefixes = [
+    "/auth",
+    "/users",
+    "/orders",
+    "/wishlist",
+    "/dashboard",
+    "/admin",
+    "/seller",
+    "/ai",
+  ];
+  app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+    const isNoStore = noStoreApiPrefixes.some(
+      (prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`)
+    );
+    if (isNoStore) {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    }
+    next();
+  });
 
   const apiRateLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -78,6 +112,22 @@ export function createApp(options: CreateAppOptions = {}): Application {
   });
 
   app.use("/api", apiRateLimiter);
+
+  // Payment initiation/verification endpoints get a tighter per-IP budget than
+  // general API traffic to limit card-testing and checkout abuse.
+  const paymentRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: "Too many payment requests from this IP. Please try again later.",
+    },
+  });
+  app.use("/api/orders/checkout", paymentRateLimiter);
+  app.use("/api/orders/verify-payment", paymentRateLimiter);
+  app.use("/api/orders/cancel", paymentRateLimiter);
 
   // Lazily initialize MongoDB, Better Auth, and default categories on cold start without touching request streams
   app.use("/api", async (req: Request, _res: Response, next: NextFunction) => {

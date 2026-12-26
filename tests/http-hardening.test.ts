@@ -12,6 +12,7 @@ function captureErrorResponse(err: unknown) {
   let payload: Record<string, unknown> | null = null;
   const res = {
     headersSent: false,
+    locals: { requestId: "req-test-123" },
     destroy() {},
     status(code: number) {
       statusCode = code;
@@ -55,6 +56,8 @@ test("errorHandler maps Mongoose cast, validation, and duplicate-key errors to c
 
   const unknown = captureErrorResponse(new Error("unexpected failure"));
   assert.equal(unknown.statusCode, 500);
+  assert.equal(unknown.payload?.requestId, "req-test-123");
+  assert.equal(duplicate.payload?.requestId, "req-test-123");
 });
 
 test("resolveCorsOrigins normalizes, deduplicates, and falls back to localhost", () => {
@@ -101,6 +104,50 @@ test("CORS preflight allows configured client origin and rejects unknown origins
 
     const rejectedHeaders = await preflight("https://evil.example.test");
     assert.equal(rejectedHeaders["access-control-allow-origin"], undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("responses include a server-generated request ID and 404 errors echo it", async () => {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const address = server.address() as { port: number };
+
+  const request = (path: string, headers: http.OutgoingHttpHeaders = {}) =>
+    new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>(
+      (resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port: address.port, path, method: "GET", headers },
+          (res) => {
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => {
+              body += chunk;
+            });
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+          }
+        );
+        req.on("error", reject);
+        req.end();
+      }
+    );
+
+  try {
+    const missing = await request("/route-that-does-not-exist", {
+      "X-Request-Id": "client-supplied-id",
+    });
+    assert.equal(missing.status, 404);
+    const headerId = missing.headers["x-request-id"];
+    assert.equal(typeof headerId, "string");
+    assert.notEqual(headerId, "client-supplied-id");
+    assert.match(String(headerId), /^[0-9a-f-]{36}$/);
+    const payload = JSON.parse(missing.body) as { requestId?: string };
+    assert.equal(payload.requestId, headerId);
+
+    const root = await request("/");
+    assert.equal(root.status, 200);
+    assert.match(String(root.headers["x-request-id"]), /^[0-9a-f-]{36}$/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

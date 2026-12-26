@@ -7,11 +7,9 @@ authentication, authorization, product and seller workflows, order
 processing, Stripe payment verification, private digital file delivery,
 invoices, analytics, and administrative operations.
 
-> **Accuracy note:** This README is based on the project details
-> currently available. Exact API paths, environment-variable names,
-> model fields, and npm scripts must be verified against the current
-> source code, `package.json`, and `.env.example`. No unverified
-> endpoint or configuration name is invented here.
+> **Accuracy note:** This README describes the current server source code,
+> `package.json`, and `.env.example`. Endpoint paths and environment
+> variable names listed below are taken from those files.
 
 ## Table of Contents
 
@@ -79,6 +77,11 @@ purchase and securely download them.
 -   Purchase-verified reviews and rating management.
 -   Buyer, seller, and admin analytics.
 -   Optional OpenAI or Google Gemini assistant integration.
+-   Persistent buyer saved-products API (`/api/wishlist`).
+-   Immutable admin audit trail with paginated, filterable read access.
+-   Admin orders CSV export with spreadsheet-formula injection protection.
+-   Request correlation IDs, no-store headers for private API responses, and
+    dedicated payment-endpoint rate limiting.
 
 ## 🏗️ Architecture
 
@@ -177,6 +180,37 @@ restricted to eligible verified buyers. Buyers can manage their own
 eligible reviews; sellers have read-only review access, while
 administrators can moderate reviews.
 
+### Saved Products (Wishlist)
+
+Buyers can persist up to 100 approved products in a saved-items list. The
+list is stored in MongoDB (`WishlistItem`) and merged with current product
+data on read so removed or unapproved products drop out automatically.
+
+-   `GET /api/wishlist` returns saved products in saved order.
+-   `POST /api/wishlist/:productId` saves an approved product and rejects
+    invalid IDs, unapproved products, a buyer's own product, and additions
+    beyond the limit.
+-   `DELETE /api/wishlist/:productId` removes a saved product.
+-   Every operation requires a verified buyer token, and results exclude
+    private storage references.
+
+### Admin Audit Trail and Order Export
+
+Moderation actions performed through `/api/admin` are recorded as immutable
+`AuditLog` entries (role changes, account status changes, seller
+application decisions, product status changes/archive/delete, review
+removal, and order exports). Records store the acting admin, action,
+target, summary, metadata, IP address, and timestamp.
+
+-   `GET /api/admin/audit-logs` supports `search`, `action`, `targetType`,
+    `page`, and `limit` (capped at 100 per page, default 20).
+-   `GET /api/admin/orders/export` streams a UTF-8 CSV attachment for the
+    current `search` and `status` filters. Exports include at most the 5,000
+    most recent matching orders, reject larger result sets with HTTP 400,
+    neutralize spreadsheet formula prefixes and quote special characters,
+    log an `orders.exported` audit entry, and return private no-store
+    headers. There is no endpoint to modify or delete audit records.
+
 ## 💳 Payments and Revenue
 
 PixelMart uses Stripe Checkout for online transactions.
@@ -273,21 +307,35 @@ not expose private records or secrets.
   Token verification   RS256 JWT and JWKS
   Authorization        Role and ownership checks
   Validation           Zod and Mongoose validation
-  HTTP headers         Helmet
-  CORS                 Explicit origin allowlist
-  Rate limiting        Express rate limiting
+  HTTP headers         Helmet and CORS
+  CORS                 Explicit origin allowlist with exposed
+                       Content-Disposition and X-Request-Id headers
+  Rate limiting        Global API limit plus stricter payment-route limit
+  Request tracing      Server-generated X-Request-Id header and
+                       requestId field in error responses
+  Cache control        Private, no-store headers on auth, user, order,
+                       wishlist, dashboard, admin, seller, and AI APIs
   Payments             Stripe session and webhook verification
   Uploads              Extension, size, and field validation
   Downloads            Authentication and purchase-ownership checks
+  CSV exports          Formula-injection neutralization, RFC 4180
+                       quoting, row cap, and no-store responses
   Account protection   Blocked-account enforcement
   Storage              Private files and protected storage references
 
-Additional requirements: - Never trust client-submitted prices, roles,
-commissions, or payment statuses. - Never commit credentials or expose
-server secrets. - Make payment fulfillment idempotent. - Validate
-ownership for every protected resource. - Protect administrative
-operations. - Avoid logging tokens, secrets, or sensitive payment
-data. - Use HTTPS in production.
+Additional practices implemented in the codebase:
+
+-   Client-submitted prices, roles, commissions, and payment statuses are
+    never trusted; values are derived or verified on the server.
+-   Credentials and secrets are kept out of source control.
+-   Payment fulfillment is idempotent and webhook signatures are verified.
+-   Ownership is checked for protected resources.
+-   Administrative operations are protected by admin authorization and
+    recorded in the audit trail.
+-   Client-supplied request IDs are ignored in favor of server-generated
+    UUIDs, so correlation IDs cannot be spoofed.
+-   Tokens, secrets, and sensitive payment data are not logged.
+-   HTTPS should be terminated and enforced in production.
 
 ## 🧰 Technology Stack
 
@@ -318,17 +366,22 @@ pixelmart-server/
 │   ├── server.ts
 │   ├── config/
 │   ├── lib/
+│   │   ├── auditLog.ts
+│   │   ├── csv.ts
+│   │   └── wishlist.ts
 │   ├── middlewares/
 │   ├── models/
+│   │   ├── AuditLog.model.ts
+│   │   └── WishlistItem.model.ts
 │   ├── routes/
+│   │   ├── admin.route.ts
+│   │   └── wishlist.route.ts
 │   └── services/
 ├── tests/
 ├── vercel.json
 ├── .env.example
 └── package.json
 ```
-
-Confirm exact filenames and modules against the current repository.
 
 ## ⚙️ Installation
 
@@ -372,37 +425,55 @@ Configure the values required by the actual application. Never commit
 
 ### 4. Start the server
 
-Inspect the `scripts` section in `package.json` and run the appropriate
-development command. The exact command is intentionally not assumed
-here.
+``` bash
+npm run dev
+```
+
+For a production-style run:
+
+``` bash
+npm run build
+npm start
+```
 
 ## 🔑 Environment Variables
 
-The server's `.env.example` is the source of truth for exact variable
-names. Depending on enabled integrations, configuration may include:
+The server's `.env.example` is the source of truth. It defines:
 
--   MongoDB connection settings.
--   Better Auth and JWT/JWKS settings.
--   Client origin and CORS configuration.
--   Stripe API credentials.
--   Stripe webhook signing secret.
--   Private file-storage settings.
--   Optional OpenAI or Gemini credentials.
--   Google OAuth credentials, if enabled.
--   Runtime and deployment configuration.
+-   Runtime: `PORT`, `NODE_ENV`.
+-   MongoDB: `MONGODB_URI`, `MONGODB_DB_NAME`, `DNS_SERVERS`.
+-   Better Auth / JWT: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`,
+    `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+-   Client origins: `CLIENT_URL`, `CORS_ORIGINS`.
+-   Stripe: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+-   AI: `AI_API_KEY`.
+-   Storage and uploads: `STORAGE_DRIVER`, `PRIVATE_STORAGE_DIR`,
+    `GRIDFS_BUCKET_NAME`, `MAX_UPLOAD_MB`.
+-   Invoice branding: `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `SUPPORT_EMAIL`,
+    `SUPPORT_PHONE`.
+-   Optional seeding: `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`,
+    `SEED_DEMO_PRODUCTS`.
 
-Use only variable names actually defined by `.env.example`. Never expose
-server secrets through client-side variables.
+Never expose server secrets through client-side variables.
 
 ## 📜 Scripts and Testing
 
-Inspect available commands with:
+Scripts defined in `package.json`:
 
 ``` bash
-npm run
+npm run dev              # tsx watch src/server.ts
+npm run build            # tsc
+npm start                # node dist/server.js
+npm run lint             # eslint src
+npm test                 # tsx --test tests/*.test.ts
+npm run migrate:gridfs   # migrate local private files to GridFS
 ```
 
-Run only scripts defined in `package.json`. Before release, test:
+The Node test suite uses `tsx --test` and covers HTTP hardening (CORS,
+request IDs, no-store headers, payment rate limiting), wishlist behavior,
+admin audit logs, order pagination and CSV export, file uploads, private
+downloads, Stripe webhook handling, invoice generation, review
+eligibility, and optional AI integration. Before release, test:
 
 -   Authentication and token verification.
 -   Role and resource-ownership authorization.
@@ -425,20 +496,23 @@ PixelMart Server is deployed separately from the client.
 
 1.  Push the server repository to GitHub.
 2.  Import it into the deployment provider.
-3.  Confirm the project root and build settings.
+3.  Confirm the project root and build settings (`npm run build`).
 4.  Configure production environment variables from `.env.example`.
 5.  Configure the production MongoDB database.
 6.  Confirm that file storage supports the deployment runtime.
-7.  Set the production client origin in the CORS allowlist.
-8.  Configure authentication URLs and trusted origins.
-9.  Configure Stripe production credentials.
+7.  Set the production client origin in `CLIENT_URL` / `CORS_ORIGINS`.
+8.  Configure authentication URLs (`BETTER_AUTH_URL`) and trusted origins.
+9.  Configure Stripe production credentials and webhook endpoint.
 10. Register the production webhook endpoint in Stripe.
 11. Deploy the backend.
-12. Test authentication, APIs, payment verification, invoices, and
-    protected downloads.
+12. Test authentication, APIs, payment verification, export headers, rate
+    limits, invoices, and protected downloads.
 
 Use HTTPS, keep secrets in deployment settings, verify webhook delivery,
-and test private file persistence after deployment.
+and test private file persistence after deployment. The app sets
+`trust proxy` to `1` for one reverse-proxy hop so rate limiting sees the
+forwarded client IP on Vercel; adjust this if your deployment adds more
+proxy layers.
 
 ## 🔗 Related Projects
 

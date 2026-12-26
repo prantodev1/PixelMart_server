@@ -55,9 +55,12 @@ export function errorHandler(
     message = "A record with these details already exists.";
   }
 
+  const requestId = (res.locals as { requestId?: string } | undefined)?.requestId;
+
   res.status(statusCode).json({
     success: false,
     message,
+    ...(requestId && { requestId }),
     ...(env.nodeEnv === "development" && { stack: err.stack }),
   });
 }
