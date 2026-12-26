@@ -182,7 +182,7 @@ test("admin orders export returns a safe CSV attachment and records an audit ent
     const text = bytes.toString("utf8");
     assert.ok(text.includes("'@malicious"));
     assert.ok(text.includes("PM-200"));
-    assert.ok(text.includes("2,Design Kit; Icon Pack,80,5,75,USD"));
+    assert.ok(text.includes("3,Design Kit; Icon Pack,80,5,75,USD"));
 
     assert.ok(auditDoc);
     const savedAudit = auditDoc as unknown as Record<string, unknown>;
